@@ -1,0 +1,8 @@
+oandapyV20
+pandas
+pytz
+ta
+yfinance
+openpyxl
+python-dotenv
+pytest

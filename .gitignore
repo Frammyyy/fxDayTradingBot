@@ -1,0 +1,37 @@
+# --- Secrets: never commit these ---
+.env
+.env.*
+!.env.example
+configs.py
+
+# --- Python bytecode and caches ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Virtual environments ---
+venv/
+.venv/
+env/
+
+# --- IDE / editor files ---
+.idea/
+*.iml
+.vscode/
+
+# --- Bot output: logs, trade logs, backtest results ---
+*.log
+logs/
+*.csv
+*.xlsx
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- OS files ---
+.DS_Store
+Thumbs.db
