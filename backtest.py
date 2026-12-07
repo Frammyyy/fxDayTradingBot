@@ -1,11 +1,17 @@
 """Backtester. Every decision comes from STRATS/engine.py, same as live.py.
 
-Data loading (yfinance) is kept separate from the simulation (run_backtest)
-so tests can feed synthetic candles without touching the network.
+Candles come from the local cache in data/ (see market_data.py), so every run
+uses the same data until you pass --refresh. The simulation (run_backtest) is
+separate from data loading, so tests feed synthetic candles.
+
+Usage:
+    python backtest.py            # use cached candles (downloads on first run)
+    python backtest.py --refresh  # download new candles and merge into the cache
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,32 +21,16 @@ import pandas as pd
 from settings import PAIR_CONFIG, TIME
 from STRATS import engine, strat
 from STRATS.engine import Position
-from symbols import quote_currency, split_pair, to_yfinance
+from market_data import load_candles
+from symbols import split_pair
 from trading_hours import in_trading_window
 
 logger = logging.getLogger(__name__)
 
 # --- Backtest-only settings (not strategy settings: those live in settings.py) ---
-INTERVAL = "5m"
-FETCH_PERIOD = "60d"
 INITIAL_BALANCE = 100.0
 SLIPPAGE = 0.001  # TODO: replace with a spread + slippage model measured from live fills
 COMMISSION_RATE = 0.000035
-
-
-def get_data(symbol: str) -> pd.DataFrame:
-    """Download 5-minute candles for an OANDA-named symbol from yfinance.
-
-    Returns a DataFrame with a UTC DatetimeIndex and a 'Close' column.
-    """
-    import yfinance as yf  # imported here so tests don't need it
-
-    df = yf.download(to_yfinance(symbol), period=FETCH_PERIOD, interval=INTERVAL)
-    df = df.dropna()
-    df.columns = df.columns.get_level_values(0)
-    if df.index.tz is None:
-        df.index = df.index.tz_localize("UTC")
-    return df
 
 
 def profit_in_usd(profit_in_quote: float, symbol: str, exit_price: float) -> float:
@@ -169,9 +159,14 @@ def run_backtest(
     return BacktestResult(trades, balance, still_open)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Backtest the strategy in settings.py")
+    parser.add_argument("--refresh", action="store_true",
+                        help="download new candles and merge them into the cache")
+    args = parser.parse_args(argv)
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    data = {symbol: get_data(symbol) for symbol in PAIR_CONFIG}
+    data = {symbol: load_candles(symbol, refresh=args.refresh) for symbol in PAIR_CONFIG}
     result = run_backtest(data)
     trades, balance = result.trades, result.final_balance
 

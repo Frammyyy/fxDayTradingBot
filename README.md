@@ -14,8 +14,14 @@ python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activa
 pip install -r requirements.txt
 cp .env.example .env    # then fill in your OANDA practice token and account ID
 pytest                  # run the tests
+python backtest.py      # backtest on cached candles (downloads them on the first run)
+python backtest.py --refresh   # download new candles and merge them into the cache
 python live.py          # run the bot (OANDA practice account only)
 ```
+
+Backtest candles are cached in `data/` (git-ignored). Every run uses the same candles until you
+pass `--refresh`, which merges new candles in. yfinance only serves ~60 days of 5-minute data,
+so refreshing every few weeks builds up a longer history over time.
 
 Credentials are read from `.env`, which is git-ignored. `config.py` refuses to start
 if a variable is missing, and only accepts the `practice` environment.
@@ -73,6 +79,7 @@ trading-bot/
 │   ├── engine.py          # on_bar(): every trading decision, for live and backtest
 ├── config.py              # Loads credentials from .env (never commit secrets)
 ├── settings.py            # Trading hours and per-pair strategy settings
+├── market_data.py         # Candle cache for backtests (data/, merged on --refresh)
 ├── symbols.py             # Pair-name helpers (OANDA names everywhere; yfinance at the edge)
 ├── trading_hours.py       # Shared trading-window rule for live and backtest
 ├── .env.example           # Template for your local .env
