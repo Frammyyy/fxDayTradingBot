@@ -21,8 +21,8 @@ def candles(prices):
 @pytest.fixture
 def no_signals(monkeypatch):
     """Strategy signals always neutral, so tests isolate the risk logic."""
-    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: "HOLD")
-    monkeypatch.setattr(strat, "generate_exit_signal", lambda df, i, side, s: (False, ""))
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: "HOLD")
+    monkeypatch.setattr(strat, "generate_exit_signal", lambda df, i, side, s, config=None: (False, ""))
 
 
 # --- Flat: entries ------------------------------------------------------------
@@ -34,13 +34,13 @@ def no_signals(monkeypatch):
      ("HOLD", Decision("HOLD"))],
 )
 def test_flat_follows_entry_signal(monkeypatch, signal, expected):
-    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: signal)
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: signal)
     assert on_bar(candles([1.0]), 0, SYMBOL, BASE_CFG, None) == expected
 
 
 def test_flat_never_asks_for_exit(monkeypatch):
     called = []
-    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: "HOLD")
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: "HOLD")
     monkeypatch.setattr(strat, "generate_exit_signal", lambda *a: called.append(1))
     on_bar(candles([1.0]), 0, SYMBOL, BASE_CFG, None)
     assert called == []
@@ -50,7 +50,7 @@ def test_flat_never_asks_for_exit(monkeypatch):
 
 def test_strategy_exit_signal_comes_first(monkeypatch):
     # Price is also past the stop-loss, but the signal is checked first.
-    monkeypatch.setattr(strat, "generate_exit_signal", lambda df, i, side, s: (True, "RSI Reversal"))
+    monkeypatch.setattr(strat, "generate_exit_signal", lambda df, i, side, s, config=None: (True, "RSI Reversal"))
     pos = new_position("long", 1.0, BASE_CFG)
     assert on_bar(candles([0.98]), 0, SYMBOL, BASE_CFG, pos) == Decision("EXIT", "RSI Reversal")
 
@@ -128,7 +128,7 @@ def test_decision_ignores_rows_after_index():
 # --- enabled switch -----------------------------------------------------------
 
 def test_disabled_pair_opens_no_new_trades(monkeypatch):
-    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: "BUY")
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: "BUY")
     cfg = {**BASE_CFG, "enabled": False}
     assert on_bar(candles([1.0]), 0, SYMBOL, cfg, None) == Decision("HOLD", "Pair disabled")
 
@@ -150,5 +150,5 @@ def test_disabled_pair_ladder_keeps_working(no_signals):
 
 
 def test_missing_enabled_key_counts_as_enabled(monkeypatch):
-    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: "BUY")
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: "BUY")
     assert on_bar(candles([1.0]), 0, SYMBOL, BASE_CFG, None).action == "BUY"

@@ -16,11 +16,12 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from settings import PAIR_CONFIG, TIME, enabled_pairs
 from STRATS import engine, strat
-from STRATS.engine import Position
+from STRATS.engine import EntrySignalFn, Position
 from market_data import load_candles
 from symbols import split_pair
 from trading_hours import trading_window_mask
@@ -67,6 +68,9 @@ class BacktestResult:
 def run_backtest(
     data: dict[str, pd.DataFrame],
     initial_balance: float = INITIAL_BALANCE,
+    configs: dict[str, dict[str, Any]] | None = None,
+    start_trading_at: pd.Timestamp | None = None,
+    entry_signal_fn: EntrySignalFn | None = None,
 ) -> BacktestResult:
     """Simulate the strategy over historical candles.
 
@@ -77,8 +81,16 @@ def run_backtest(
         data: OANDA symbol -> DataFrame with a tz-aware index and a 'Close'
             column. Every symbol must exist in settings.PAIR_CONFIG.
         initial_balance: Starting account balance in USD.
+        configs: Per-pair settings to use instead of settings.PAIR_CONFIG
+            (the parameter sweep passes candidate values here).
+        start_trading_at: Candles before this time only warm up the
+            indicators; no trades are made on them. Used for out-of-sample
+            runs, so the indicators are not "cold" at the split point.
+        entry_signal_fn: Replace the strategy's entry signal (e.g. random
+            entries for a baseline). Exits always use the real rules.
     """
-    unknown = set(data) - set(PAIR_CONFIG)
+    configs = PAIR_CONFIG if configs is None else configs
+    unknown = set(data) - set(configs)
     if unknown:
         raise KeyError(f"Symbols not in settings.PAIR_CONFIG: {sorted(unknown)}")
 
@@ -88,7 +100,9 @@ def run_backtest(
     events: list[dict[str, Any]] = []
     still_open: dict[str, Position] = {}
     for symbol, df in data.items():
-        symbol_events, open_position = _simulate_symbol(symbol, df, PAIR_CONFIG[symbol])
+        symbol_events, open_position = _simulate_symbol(
+            symbol, df, configs[symbol], start_trading_at, entry_signal_fn
+        )
         events.extend(symbol_events)
         if open_position is not None:
             still_open[symbol] = open_position
@@ -113,15 +127,21 @@ def run_backtest(
 
 
 def _simulate_symbol(
-    symbol: str, raw: pd.DataFrame, cfg: dict[str, Any]
+    symbol: str,
+    raw: pd.DataFrame,
+    cfg: dict[str, Any],
+    start_trading_at: pd.Timestamp | None = None,
+    entry_signal_fn: EntrySignalFn | None = None,
 ) -> tuple[list[dict[str, Any]], Position | None]:
     """Walk one pair's candles once, in order: O(n) for n candles.
 
     Returns the pair's entry and exit events (exits carry Profit but not yet
     Balance) and the position still open at the end, if any.
     """
-    df = strat.calculate_indicators(raw.copy(), symbol)
+    df = strat.calculate_indicators(raw.copy(), symbol, cfg)
     tradable = trading_window_mask(df.index, TIME["START"], TIME["END"])
+    if start_trading_at is not None:
+        tradable &= np.asarray(df.index >= start_trading_at)
     closes = df["Close"].to_numpy(dtype=float)
     times = df.index
 
@@ -132,7 +152,7 @@ def _simulate_symbol(
         if not tradable[i]:
             continue
         close_price = float(closes[i])
-        decision = engine.on_bar(df, i, symbol, cfg, position)
+        decision = engine.on_bar(df, i, symbol, cfg, position, entry_signal_fn)
 
         if decision.action in ("BUY", "SELL"):
             side = "long" if decision.action == "BUY" else "short"

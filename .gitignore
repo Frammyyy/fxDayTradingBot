@@ -38,3 +38,6 @@ Thumbs.db
 
 # --- Cached market data ---
 data/
+
+# --- Parameter sweep output ---
+sweep_results/

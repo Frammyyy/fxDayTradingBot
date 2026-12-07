@@ -14,6 +14,7 @@ Decision order for an open position (the same for both drivers):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any, Literal
 
 import pandas as pd
@@ -57,12 +58,16 @@ def new_position(side: Side, entry_price: float, config: dict[str, Any]) -> Posi
     return Position(side=side, entry_price=entry_price, trailing=trailing)
 
 
+EntrySignalFn = Callable[[pd.DataFrame, int, str, dict[str, Any]], str]
+
+
 def on_bar(
     df: pd.DataFrame,
     index: int,
     symbol: str,
     config: dict[str, Any],
     position: Position | None,
+    entry_signal_fn: EntrySignalFn | None = None,
 ) -> Decision:
     """Decide what to do at row ``index`` of ``df``.
 
@@ -76,6 +81,9 @@ def on_bar(
         position: The open position, or None if flat. Its ladder state is
             updated in place.
 
+    ``entry_signal_fn`` replaces the strategy's entry signal (research only,
+    e.g. random entries as a baseline). Exits are never replaced.
+
     A pair with ``enabled`` False gets no new entries, but an open position
     on it is still managed by the exit rules. Missing ``enabled`` counts as
     True.
@@ -88,7 +96,8 @@ def on_bar(
         # it falls through below and is still managed until it exits.)
         if not config.get("enabled", True):
             return Decision("HOLD", "Pair disabled")
-        signal = strat.generate_entry_signal(df, index, symbol)
+        entry_fn = entry_signal_fn or strat.generate_entry_signal
+        signal = entry_fn(df, index, symbol, config)
         if signal == "BUY":
             return Decision("BUY", "Long Entry Signal")
         if signal == "SELL":
@@ -98,7 +107,7 @@ def on_bar(
     close_price = float(df["Close"].iloc[index])
 
     # 1. Strategy exit signal
-    exit_now, reason = strat.generate_exit_signal(df, index, position.side, symbol)
+    exit_now, reason = strat.generate_exit_signal(df, index, position.side, symbol, config)
 
     # 2. Trailing take-profit ladder
     if not exit_now and config.get("trail_tp_enabled"):
