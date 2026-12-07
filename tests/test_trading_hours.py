@@ -68,3 +68,27 @@ def test_naive_timestamp_is_rejected():
 def test_malformed_time_string_raises():
     with pytest.raises(ValueError):
         in_trading_window(WEDNESDAY_10AM_ET_IN_UTC, "9.30", "16:00")
+
+
+# --- vectorized mask must agree with the scalar rule ---------------------------
+
+from trading_hours import trading_window_mask  # noqa: E402
+
+
+@pytest.mark.parametrize(("start", "end"), [("00:00", "23:59"), ("09:30", "16:00"), ("10:00", "10:00")])
+def test_mask_matches_scalar_rule_over_two_weeks(start, end):
+    # Two weeks of 5-minute candles: weekends, both DST-free boundaries, edges.
+    idx = pd.date_range("2026-12-01", "2026-12-15", freq="5min", tz="UTC")
+    expected = [in_trading_window(ts, start, end) for ts in idx]
+    assert list(trading_window_mask(idx, start, end)) == expected
+
+
+def test_mask_matches_scalar_rule_across_dst_change():
+    idx = pd.date_range("2026-11-01 00:00", "2026-11-02 23:55", freq="5min", tz="UTC")
+    expected = [in_trading_window(ts, "09:30", "16:00") for ts in idx]
+    assert list(trading_window_mask(idx, "09:30", "16:00")) == expected
+
+
+def test_mask_rejects_naive_index():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        trading_window_mask(pd.date_range("2026-12-01", periods=3, freq="5min"), "00:00", "23:59")

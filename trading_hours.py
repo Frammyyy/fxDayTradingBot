@@ -36,3 +36,22 @@ def in_trading_window(ts: dt.datetime | pd.Timestamp, start: str, end: str) -> b
     if local.weekday() >= 5:  # Saturday=5, Sunday=6
         return False
     return parse_hhmm(start) <= local.time() <= parse_hhmm(end)
+
+
+def trading_window_mask(index: pd.DatetimeIndex, start: str, end: str) -> "np.ndarray":
+    """Vectorized in_trading_window for a whole index at once.
+
+    Same rule (weekday, start <= Eastern time <= end, both inclusive), but
+    one array operation instead of a Python call per candle. Tests check it
+    agrees with in_trading_window on every timestamp.
+    """
+    import numpy as np
+
+    if index.tz is None:
+        raise ValueError("trading_window_mask needs a timezone-aware index")
+    local = index.tz_convert(EASTERN)
+    minutes = local.hour * 60 + local.minute + local.second / 60
+    s, e = parse_hhmm(start), parse_hhmm(end)
+    start_min = s.hour * 60 + s.minute
+    end_min = e.hour * 60 + e.minute
+    return np.asarray((local.weekday < 5) & (minutes >= start_min) & (minutes <= end_min))

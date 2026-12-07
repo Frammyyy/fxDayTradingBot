@@ -23,7 +23,7 @@ from STRATS import engine, strat
 from STRATS.engine import Position
 from market_data import load_candles
 from symbols import split_pair
-from trading_hours import in_trading_window
+from trading_hours import trading_window_mask
 
 logger = logging.getLogger(__name__)
 
@@ -82,81 +82,94 @@ def run_backtest(
     if unknown:
         raise KeyError(f"Symbols not in settings.PAIR_CONFIG: {sorted(unknown)}")
 
-    balance = initial_balance
-    trades: list[dict[str, Any]] = []
-
-    frames = []
+    # Each pair is simulated on its own candles. Positions never interact
+    # across pairs, so this gives the same trades as walking all pairs'
+    # candles interleaved, without re-filtering the data on every candle.
+    events: list[dict[str, Any]] = []
+    still_open: dict[str, Position] = {}
     for symbol, df in data.items():
-        df = strat.calculate_indicators(df.copy(), symbol)
-        df["Symbol"] = symbol
-        frames.append(df)
-    combined = pd.concat(frames).sort_index()
+        symbol_events, open_position = _simulate_symbol(symbol, df, PAIR_CONFIG[symbol])
+        events.extend(symbol_events)
+        if open_position is not None:
+            still_open[symbol] = open_position
 
-    positions: dict[str, Position | None] = {sym: None for sym in data}
+    # Merge all pairs in time order (ties: order of `data`), then apply the
+    # shared balance. Python's sort is stable, so the order is deterministic.
+    symbol_order = {sym: n for n, sym in enumerate(data)}
+    events.sort(key=lambda e: (e["Date"], symbol_order[e["Symbol"]]))
 
-    for idx, row in combined.iterrows():
-        if not in_trading_window(idx, TIME["START"], TIME["END"]):
+    balance = initial_balance
+    for event in events:
+        if "Profit" in event:
+            balance += event["Profit"]
+            event["Balance"] = balance
+            logger.info("%s exit %s: profit %.2f, balance %.2f (%s)",
+                        event["Date"], event["Symbol"], event["Profit"], balance, event["Reason"])
+
+    for sym, pos in still_open.items():
+        logger.warning("%s %s position still open at end of data (entry %s); "
+                       "not included in final balance", sym, pos.side, pos.entry_price)
+    return BacktestResult(events, balance, still_open)
+
+
+def _simulate_symbol(
+    symbol: str, raw: pd.DataFrame, cfg: dict[str, Any]
+) -> tuple[list[dict[str, Any]], Position | None]:
+    """Walk one pair's candles once, in order: O(n) for n candles.
+
+    Returns the pair's entry and exit events (exits carry Profit but not yet
+    Balance) and the position still open at the end, if any.
+    """
+    df = strat.calculate_indicators(raw.copy(), symbol)
+    tradable = trading_window_mask(df.index, TIME["START"], TIME["END"])
+    closes = df["Close"].to_numpy(dtype=float)
+    times = df.index
+
+    events: list[dict[str, Any]] = []
+    position: Position | None = None
+
+    for i in range(len(df)):
+        if not tradable[i]:
             continue
-
-        symbol = row["Symbol"]
-        cfg = PAIR_CONFIG[symbol]
-        close_price = float(row["Close"])
-
-        # TODO(issue 5): this re-filters the whole DataFrame every row -> O(n^2).
-        symbol_df = combined[combined["Symbol"] == symbol]
-        try:
-            i = symbol_df.index.get_loc(idx)
-        except KeyError:
-            continue
-
-        position = positions[symbol]
-        decision = engine.on_bar(symbol_df, i, symbol, cfg, position)
+        close_price = float(closes[i])
+        decision = engine.on_bar(df, i, symbol, cfg, position)
 
         if decision.action in ("BUY", "SELL"):
             side = "long" if decision.action == "BUY" else "short"
-            positions[symbol] = engine.new_position(side, close_price, cfg)
-            trades.append({
-                "Date": idx,
+            position = engine.new_position(side, close_price, cfg)
+            events.append({
+                "Date": times[i],
                 "Type": "Buy" if side == "long" else "Short Sell",
                 "Price": close_price,
                 "Reason": decision.reason,
                 "Symbol": symbol,
             })
-            continue
 
-        if decision.action != "EXIT":
-            continue
+        elif decision.action == "EXIT":
+            assert position is not None
+            events.append({
+                "Date": times[i],
+                "Type": "Sell" if position.side == "long" else "Buy to Cover",
+                "Price": close_price,
+                "Profit": _trade_profit(position, close_price, symbol, cfg),
+                "Reason": decision.reason,
+                "Symbol": symbol,
+            })
+            position = None
 
-        assert position is not None
-        if position.side == "long":
-            exit_price = close_price - SLIPPAGE
-            profit = (exit_price - position.entry_price) * cfg["position_size"]
-        else:
-            exit_price = close_price + SLIPPAGE
-            profit = (position.entry_price - exit_price) * cfg["position_size"]
+    return events, position
 
-        profit = profit_in_usd(profit, symbol, exit_price)
-        profit -= max(COMMISSION_RATE * cfg["position_size"] * close_price, 0.01)
-        balance += profit
 
-        trades.append({
-            "Date": idx,
-            "Type": "Sell" if position.side == "long" else "Buy to Cover",
-            "Price": close_price,
-            "Profit": profit,
-            "Balance": balance,
-            "Reason": decision.reason,
-            "Symbol": symbol,
-        })
-        logger.info("%s exit %s %s: profit %.2f, balance %.2f (%s)",
-                    idx, symbol, position.side, profit, balance, decision.reason)
-        positions[symbol] = None
-
-    still_open = {sym: pos for sym, pos in positions.items() if pos is not None}
-    for sym, pos in still_open.items():
-        logger.warning("%s %s position still open at end of data (entry %s); "
-                       "not included in final balance", sym, pos.side, pos.entry_price)
-    return BacktestResult(trades, balance, still_open)
+def _trade_profit(position: Position, close_price: float, symbol: str, cfg: dict[str, Any]) -> float:
+    """Net USD profit of closing ``position`` at ``close_price``, after costs."""
+    if position.side == "long":
+        exit_price = close_price - SLIPPAGE
+        profit = (exit_price - position.entry_price) * cfg["position_size"]
+    else:
+        exit_price = close_price + SLIPPAGE
+        profit = (position.entry_price - exit_price) * cfg["position_size"]
+    profit = profit_in_usd(profit, symbol, exit_price)
+    return profit - max(COMMISSION_RATE * cfg["position_size"] * close_price, 0.01)
 
 
 def main(argv: list[str] | None = None) -> None:
