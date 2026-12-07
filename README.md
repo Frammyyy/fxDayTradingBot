@@ -19,6 +19,11 @@ python backtest.py --refresh   # download new candles and merge them into the ca
 python live.py          # run the bot (OANDA practice account only)
 ```
 
+Backtest costs: every simulated fill is worse than the candle close by half the spread plus
+slippage (`spread_pips`, `slippage_pips` per pair in `settings.py`), on entry and on exit. The
+defaults (1.5 + 0.5 pips) are placeholders until measured from real OANDA fills. Stops and the
+ladder use the candle close, exactly as live does.
+
 Backtest candles are cached in `data/` (git-ignored). Every run uses the same candles until you
 pass `--refresh`, which merges new candles in. yfinance only serves ~60 days of 5-minute data,
 so refreshing every few weeks builds up a longer history over time.

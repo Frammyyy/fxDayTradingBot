@@ -163,7 +163,7 @@ def text(lines):
 
 CFG = small_cfg(space={"rsi_down": (10, 34), "rsi_up": (56, 90)})
 CALM_BASELINE = pd.DataFrame({"oos_score": [-50.0] * 10})
-NO_SPIKE = {"spike": False, "neighbor_median": 9.0, "winner_score": 10.0}
+NO_SPIKE = {"spike": False, "neighbors": 4, "neighbor_median": 9.0, "winner_score": 10.0}
 
 
 def test_losing_winner_is_never_reported_as_good_news():
@@ -236,3 +236,33 @@ def test_in_sample_search_only_sees_in_sample_candles(monkeypatch):
     monkeypatch.setattr(backtest, "run_backtest", spy)
     sw.run_in_sample(sw.default_params)
     assert seen and all(t < sw.split for t in seen)
+
+
+
+def test_neighbor_result_is_always_shown():
+    lines = verdict_lines(oos_frame(5, 10), CALM_BASELINE, NO_SPIKE, CFG, 47, True)
+    assert "Neighbor check: 4 nearby settings" in text(lines)
+
+
+def test_neighbor_check_on_a_losing_winner_says_not_meaningful():
+    losing = {"spike": False, "neighbors": 4, "neighbor_median": -9.0, "winner_score": -3.0}
+    lines = verdict_lines(oos_frame(-5, -1), CALM_BASELINE, losing, CFG, 47, True)
+    assert "Neighbor check not meaningful" in text(lines)
+
+
+def test_random_baseline_trades_about_as_often_as_the_winner(monkeypatch):
+    sw = PairSweep(SYMBOL, walk(), small_cfg())
+    seen = []
+    real = sw._random_baseline
+    monkeypatch.setattr(sw, "_random_baseline", lambda n: seen.append(n) or real(n))
+    out = sw.run()
+    assert out["top"], "scenario should have an eligible winner"
+    assert seen == [out["top"][0].n_trades]
+    assert sw.entry_probability(out["top"][0].n_trades) == pytest.approx(
+        out["top"][0].n_trades / len(sw.in_sample))
+
+
+def test_summary_states_the_cost_assumptions(tmp_path):
+    sw = PairSweep(SYMBOL, walk(), small_cfg())
+    path = sweep.write_report(SYMBOL, sw, sw.run(), tmp_path)
+    assert "pips spread" in path.read_text(encoding="utf-8")

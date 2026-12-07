@@ -1,7 +1,9 @@
-"""The fast backtest must make exactly the same trades as the original slow one.
+"""The fast backtest must make exactly the same DECISIONS as the original slow one.
 
 tests/reference_backtest.py is a frozen copy of the original O(n^2) loop.
-Every scenario here runs both and compares trade by trade.
+Every scenario runs both and compares every entry and exit: time, pair,
+side, price and reason. Profits are not compared: v0.2.1 changed the cost
+model on purpose (tests/test_costs.py covers it).
 """
 
 import numpy as np
@@ -37,19 +39,14 @@ def walk(seed, n=900, start="2026-12-01 13:00", price=1.10, vol=0.0015):
 
 
 def comparable(trades):
-    """Trades as sortable tuples; floats rounded to ignore last-bit noise."""
-    rows = []
-    for t in trades:
-        rows.append((
-            t["Date"], t["Symbol"], t["Type"], round(t["Price"], 10), t["Reason"],
-            round(t["Profit"], 8) if "Profit" in t else None,
-        ))
-    return sorted(rows)
+    """Decisions as sortable tuples; prices rounded to ignore last-bit noise."""
+    return sorted(
+        (t["Date"], t["Symbol"], t["Type"], round(t["Price"], 10), t["Reason"]) for t in trades
+    )
 
 
 def assert_same(fast, slow):
     assert comparable(fast.trades) == comparable(slow.trades)
-    assert fast.final_balance == pytest.approx(slow.final_balance, abs=1e-8)
     assert {s: (p.side, p.entry_price) for s, p in fast.open_positions.items()} == \
            {s: (p.side, p.entry_price) for s, p in slow.open_positions.items()}
 

@@ -23,15 +23,26 @@ from settings import PAIR_CONFIG, TIME, enabled_pairs
 from STRATS import engine, strat
 from STRATS.engine import EntrySignalFn, Position
 from market_data import load_candles
-from symbols import split_pair
+from symbols import pip_size, split_pair
 from trading_hours import trading_window_mask
 
 logger = logging.getLogger(__name__)
 
 # --- Backtest-only settings (not strategy settings: those live in settings.py) ---
 INITIAL_BALANCE = 100.0
-SLIPPAGE = 0.001  # TODO: replace with a spread + slippage model measured from live fills
-COMMISSION_RATE = 0.000035
+COMMISSION_RATE = 0.000035  # once per round trip; small next to the spread for OANDA
+
+
+def fill_price(close_price: float, side: str, opening: bool, symbol: str,
+               cfg: dict[str, Any]) -> float:
+    """Simulated fill: the candle close moved against us by half the spread
+    plus slippage (both in pips, from the pair's settings).
+
+    Buying (opening a long, closing a short) fills higher; selling fills lower.
+    """
+    cost = (cfg.get("spread_pips", 0) / 2 + cfg.get("slippage_pips", 0)) * pip_size(symbol)
+    buying = (side == "long") == opening
+    return close_price + cost if buying else close_price - cost
 
 
 def profit_in_usd(profit_in_quote: float, symbol: str, exit_price: float) -> float:
@@ -147,6 +158,7 @@ def _simulate_symbol(
 
     events: list[dict[str, Any]] = []
     position: Position | None = None
+    entry_fill: float | None = None
 
     for i in range(len(df)):
         if not tradable[i]:
@@ -156,40 +168,42 @@ def _simulate_symbol(
 
         if decision.action in ("BUY", "SELL"):
             side = "long" if decision.action == "BUY" else "short"
+            # Decisions (stops, ladder) use the candle close, exactly like
+            # live; costs only affect the simulated fills used for P&L.
             position = engine.new_position(side, close_price, cfg)
+            entry_fill = fill_price(close_price, side, True, symbol, cfg)
             events.append({
                 "Date": times[i],
                 "Type": "Buy" if side == "long" else "Short Sell",
                 "Price": close_price,
+                "Fill": entry_fill,
                 "Reason": decision.reason,
                 "Symbol": symbol,
             })
 
         elif decision.action == "EXIT":
-            assert position is not None
+            assert position is not None and entry_fill is not None
+            exit_fill = fill_price(close_price, position.side, False, symbol, cfg)
             events.append({
                 "Date": times[i],
                 "Type": "Sell" if position.side == "long" else "Buy to Cover",
                 "Price": close_price,
-                "Profit": _trade_profit(position, close_price, symbol, cfg),
+                "Fill": exit_fill,
+                "Profit": trade_profit(position.side, entry_fill, exit_fill, symbol, cfg),
                 "Reason": decision.reason,
                 "Symbol": symbol,
             })
-            position = None
+            position, entry_fill = None, None
 
     return events, position
 
 
-def _trade_profit(position: Position, close_price: float, symbol: str, cfg: dict[str, Any]) -> float:
-    """Net USD profit of closing ``position`` at ``close_price``, after costs."""
-    if position.side == "long":
-        exit_price = close_price - SLIPPAGE
-        profit = (exit_price - position.entry_price) * cfg["position_size"]
-    else:
-        exit_price = close_price + SLIPPAGE
-        profit = (position.entry_price - exit_price) * cfg["position_size"]
-    profit = profit_in_usd(profit, symbol, exit_price)
-    return profit - max(COMMISSION_RATE * cfg["position_size"] * close_price, 0.01)
+def trade_profit(side: str, entry_fill: float, exit_fill: float, symbol: str,
+                 cfg: dict[str, Any]) -> float:
+    """Net USD profit of a round trip between two fill prices, after commission."""
+    move = exit_fill - entry_fill if side == "long" else entry_fill - exit_fill
+    profit = profit_in_usd(move * cfg["position_size"], symbol, exit_fill)
+    return profit - max(COMMISSION_RATE * cfg["position_size"] * exit_fill, 0.01)
 
 
 def main(argv: list[str] | None = None) -> None:

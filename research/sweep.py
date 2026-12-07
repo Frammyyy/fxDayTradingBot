@@ -173,7 +173,10 @@ class PairSweep:
             oos_rows.append(self._oos_row(f"in-sample #{rank}", ev.param_dict(),
                                           Metrics(**ev.extra)))
 
-        baseline = self._random_baseline(default_in.n_trades)
+        # Random entries trade about as often as the winner, so the comparison
+        # isn't skewed by trade costs (more trades = more costs).
+        reference_trades = top[0].n_trades if top else default_in.n_trades
+        baseline = self._random_baseline(reference_trades)
         return {
             "search": search, "top": top, "neighbors": neighbors,
             "default_in": default_in, "oos": pd.DataFrame(oos_rows), "baseline": baseline,
@@ -190,10 +193,14 @@ class PairSweep:
             "oos_max_drawdown": out.max_drawdown,
         }
 
-    def _random_baseline(self, default_trades: int) -> pd.DataFrame:
-        """Random entries, same exits, default settings, out-of-sample data."""
+    def entry_probability(self, target_trades: int) -> float:
+        """Per-candle entry chance giving about ``target_trades`` entries in-sample."""
         n_bars = max(len(self.in_sample), 1)
-        probability = min(max(default_trades, 1) / n_bars, 0.5)
+        return min(max(target_trades, 1) / n_bars, 0.5)
+
+    def _random_baseline(self, target_trades: int) -> pd.DataFrame:
+        """Random entries, same exits, default settings, out-of-sample data."""
+        probability = self.entry_probability(target_trades)
         rows = []
         for seed in range(self.cfg.random_runs):
             m = self.run_out_of_sample(self.default_params, random_entry_fn(probability, seed))
@@ -262,6 +269,15 @@ def verdict_lines(oos: pd.DataFrame, baseline: pd.DataFrame, neighbors, cfg: Swe
         problems.append(f"**Spike warning:** the winner's neighbors score a median of "
                         f"{_fmt(neighbors['neighbor_median'])} vs its "
                         f"{_fmt(neighbors['winner_score'])}. A real edge usually holds up nearby.")
+    neighbor_line = None
+    if neighbors and not neighbors["spike"]:
+        if neighbors["winner_score"] > 0:
+            neighbor_line = (f"- Neighbor check: {neighbors['neighbors']} nearby settings score a "
+                             f"median of {_fmt(neighbors['neighbor_median'])} vs the winner's "
+                             f"{_fmt(neighbors['winner_score'])} (no spike).")
+        else:
+            neighbor_line = ("- Neighbor check not meaningful: the winner's in-sample score "
+                             "is not positive.")
 
     at_edge = [f"{k} ({winner[k]})" for k, (lo, hi) in cfg.space.items()
                if k in winner and winner[k] in (lo, hi)]
@@ -276,9 +292,12 @@ def verdict_lines(oos: pd.DataFrame, baseline: pd.DataFrame, neighbors, cfg: Swe
                      f"at nearby values, and beat {1 - beat_share:.0%} of random-entry runs. "
                      "Worth testing further (walk-forward, paper trading); not yet a reason "
                      "to change live settings.")
+    if neighbor_line:
+        lines.append(neighbor_line)
     if len(baseline):
-        lines.append(f"- Random-entry baseline: median out-of-sample score "
-                     f"{_fmt(float(baseline['oos_score'].median()))} over {len(baseline)} runs.")
+        lines.append(f"- Random-entry baseline (trading about as often as the winner): median "
+                     f"out-of-sample score {_fmt(float(baseline['oos_score'].median()))} over "
+                     f"{len(baseline)} runs.")
     return lines
 
 
@@ -298,6 +317,9 @@ def write_report(symbol: str, sweep: PairSweep, out: dict[str, Any], folder: Pat
         f"- Score = net profit - ${cfg.per_trade_penalty:.2f} per trade - "
         f"{cfg.win_fee_rate:.0%} of winning trades. Eligible: >= {cfg.min_trades} in-sample trades.",
         f"- Searched: " + ", ".join(f"{k} {lo}-{hi}" for k, (lo, hi) in cfg.space.items()),
+        f"- Simulated costs per fill: half of {sweep.base.get('spread_pips', 0)} pips spread + "
+        f"{sweep.base.get('slippage_pips', 0)} pips slippage (placeholders until measured "
+        "from real fills).",
         "",
         "## Verdict",
         *verdict_lines(out["oos"], out["baseline"], out["neighbors"], cfg,
