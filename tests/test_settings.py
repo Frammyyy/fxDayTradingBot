@@ -57,3 +57,17 @@ def test_trailing_settings_make_sense(symbol):
         f"{symbol}: trail_tp_decay < 1 caps the ladder at "
         f"{(cfg['tp_pct'] + cfg['trail_tp_step'] / (1 - cfg['trail_tp_decay'])) * 100:.2f}% profit"
     )
+
+
+@pytest.mark.parametrize("symbol", PAIRS)
+def test_lookback_is_long_enough_for_indicators(symbol):
+    # live.py recomputes EMA/RSI from only the last `lookback` candles; the
+    # backtest uses the full history. EMA/RSI depend (weakly) on where the
+    # history starts, so too short a window makes live disagree with the
+    # backtest. With >= 3x the longest period, the start's weight is tiny
+    # (measured: no differing trades at 100 candles for EMA 26 / RSI 14).
+    cfg = PAIR_CONFIG[symbol]
+    longest = max(cfg["ema_long"], cfg["rsi_period"])
+    assert cfg.get("lookback", 100) >= 3 * longest, (
+        f"{symbol}: lookback {cfg.get('lookback', 100)} < 3 x {longest}; raise lookback"
+    )

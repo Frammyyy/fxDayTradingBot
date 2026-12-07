@@ -26,8 +26,9 @@ if a variable is missing, and only accepts the `practice` environment.
 
 ### Core System
 
-* One shared config (`settings.py`) and strategy code path used by both live and backtest.
-* Supports live and backtest environments.
+* One shared config (`settings.py`) and one decision engine (`STRATS/engine.py`) used by both
+  live and backtest. `live.py` and `backtest.py` only fetch data and carry out decisions.
+* A parity test feeds identical candles through both and fails if their trades ever differ.
 * Fixed stop-loss on every trade; per-pair choice of fixed take-profit or a trailing take-profit ladder.
 
 ### 📈 Strategy Engine
@@ -48,18 +49,28 @@ if a variable is missing, and only accepts the `practice` environment.
 * Trade logging and backtest analytics.
 * Symbol-specific configurations (EUR/USD, GBP/USD, USD/CAD, etc.).
 
+###  How a bar is processed
+
+```
+settings.py ──► STRATS/engine.py: on_bar(candles, position) ──► BUY / SELL / EXIT / HOLD
+                     │  entry: strategy signal                       │
+                     │  exit: signal → trailing ladder → SL / TP     ├─► live.py: OANDA orders
+                     │                                               └─► backtest.py: simulated fills
+```
+
 ###  Code Structure
 
 ```
 trading-bot/
-├── live.py                # Live trading engine
-├── backtest.py            # Backtesting engine
+├── live.py                # Live driver: OANDA data + orders (broker injected, testable)
+├── backtest.py            # Backtest driver: historical data + simulated fills
 ├── STRATS/                # Strategy folder
 │   ├── ema_strat.py
 │   ├── macd_strat.py
 │   ├── rsi_strat.py
-│   ├── strat.py
-│   ├── dynamic_tp_sl.py
+│   ├── strat.py           # Entry/exit signals (RSI + EMA trend)
+│   ├── dynamic_tp_sl.py   # Stop-loss, fixed take-profit, trailing ladder
+│   ├── engine.py          # on_bar(): every trading decision, for live and backtest
 ├── config.py              # Loads credentials from .env (never commit secrets)
 ├── settings.py            # Trading hours and per-pair strategy settings
 ├── symbols.py             # Pair-name helpers (OANDA names everywhere; yfinance at the edge)
@@ -84,7 +95,6 @@ trading-bot/
 ##  Tech Stack
 
 * **Python 3.10+**
-* **ib_insync** (Interactive Brokers API)
 * **OANDA v20 REST API**
 * **Pandas / NumPy**
 * **Matplotlib (planned)**
