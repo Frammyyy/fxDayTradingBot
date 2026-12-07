@@ -45,3 +45,8 @@ def to_yfinance(symbol: str) -> str:
 def quote_currency(symbol: str) -> str:
     """Return the quote (second) currency of a pair: "USD_CAD" -> "CAD"."""
     return split_pair(symbol)[1]
+
+
+def pip_size(symbol: str) -> float:
+    """Price size of one pip: 0.01 for yen-quoted pairs, else 0.0001."""
+    return 0.01 if quote_currency(symbol) == "JPY" else 0.0001

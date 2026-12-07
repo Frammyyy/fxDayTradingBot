@@ -11,6 +11,7 @@ REQUIRED_KEYS = {
     "ema_short", "ema_long",
     "position_size", "sl_pct", "tp_pct",
     "trail_tp_enabled", "trail_tp_step", "trail_tp_decay", "enabled",
+    "spread_pips", "slippage_pips",
 }
 
 PAIRS = sorted(PAIR_CONFIG)
@@ -95,3 +96,11 @@ def test_each_pair_has_its_own_settings_dict():
     dicts = list(PAIR_CONFIG.values())
     assert len({id(d) for d in dicts}) == len(dicts)
     assert all(d is not DEFAULT_STRATEGY for d in dicts)
+
+
+
+@pytest.mark.parametrize("symbol", PAIRS)
+def test_cost_settings_are_plausible(symbol):
+    cfg = PAIR_CONFIG[symbol]
+    assert 0 <= cfg["spread_pips"] < 20
+    assert 0 <= cfg["slippage_pips"] < 20

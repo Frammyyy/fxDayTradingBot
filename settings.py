@@ -36,6 +36,12 @@ DEFAULT_STRATEGY: dict[str, Any] = {
     "position_size": 1000,  # units per trade
     "sl_pct": 0.01,  # stop-loss as a fraction of entry (1%)
     "tp_pct": 0.02,  # take-profit as a fraction of entry (2%)
+    # -- Backtest trading costs (live pays the real ones) --
+    # Placeholders until measured from real OANDA fills. Charged on entry AND
+    # exit: each fill is half the spread plus the slippage worse than the
+    # candle close, so a round trip costs spread + 2 x slippage pips.
+    "spread_pips": 1.5,
+    "slippage_pips": 0.5,
     # -- Data fetching --
     "lookback": 100,  # number of candles to pull
     "granularity": "M5",  # candle size, e.g. M1, M5, M15, H1

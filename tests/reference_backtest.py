@@ -12,13 +12,12 @@ from typing import Any
 
 import pandas as pd
 
-from backtest import (
-    COMMISSION_RATE,
-    INITIAL_BALANCE,
-    SLIPPAGE,
-    BacktestResult,
-    profit_in_usd,
-)
+from backtest import INITIAL_BALANCE, BacktestResult, profit_in_usd
+
+# The v0.1.1 cost model, frozen here (backtest.py moved to spread/slippage
+# fills in v0.2.1). Only this file's DECISIONS are compared with backtest.py.
+SLIPPAGE = 0.001
+COMMISSION_RATE = 0.000035
 from settings import PAIR_CONFIG, TIME
 from STRATS import engine, strat
 from STRATS.engine import Position
