@@ -139,15 +139,40 @@ def test_bad_symbol_never_becomes_a_path(tmp_path):
 
 # --- backtest uses the cache ----------------------------------------------------
 
-def test_backtest_main_reads_cache_and_passes_refresh(monkeypatch, tmp_path):
-    seen = []
+def test_backtest_main_caches_all_pairs_but_simulates_enabled_only(monkeypatch, tmp_path):
+    from settings import PAIR_CONFIG
+
+    loaded, simulated = [], []
 
     def fake_load(symbol, refresh=False):
-        seen.append((symbol, refresh))
+        loaded.append((symbol, refresh))
         return candles("2026-12-02 10:00", [1.1] * 40)
 
+    def fake_run(data):
+        simulated.append(sorted(data))
+        return backtest.BacktestResult([], backtest.INITIAL_BALANCE)
+
     monkeypatch.setattr(backtest, "load_candles", fake_load)
+    monkeypatch.setattr(backtest, "run_backtest", fake_run)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(PAIR_CONFIG["EUR_USD"], "enabled", True)
+    monkeypatch.setitem(PAIR_CONFIG["GBP_USD"], "enabled", False)
+    monkeypatch.setitem(PAIR_CONFIG["USD_CAD"], "enabled", True)
+
     backtest.main([])
     backtest.main(["--refresh"])
-    assert seen == [(SYMBOL, False), (SYMBOL, True)]
+
+    every_pair = list(PAIR_CONFIG)
+    assert loaded == [(s, False) for s in every_pair] + [(s, True) for s in every_pair]
+    assert simulated == [["EUR_USD", "USD_CAD"], ["EUR_USD", "USD_CAD"]]
+
+
+def test_backtest_main_with_no_enabled_pairs_runs_nothing(monkeypatch, tmp_path):
+    from settings import PAIR_CONFIG
+
+    monkeypatch.setattr(backtest, "load_candles", lambda s, refresh=False: candles("2026-12-02 10:00", [1.1]))
+    monkeypatch.setattr(backtest, "run_backtest", lambda data: pytest.fail("should not simulate"))
+    monkeypatch.chdir(tmp_path)
+    for sym in PAIR_CONFIG:
+        monkeypatch.setitem(PAIR_CONFIG[sym], "enabled", False)
+    backtest.main([])

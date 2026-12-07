@@ -123,3 +123,32 @@ def test_decision_ignores_rows_after_index():
     changed_future = strat.calculate_indicators(candles(prices[:60] + [2.0] * 20), SYMBOL)
     for i in range(30, 60):
         assert on_bar(base, i, SYMBOL, cfg, None) == on_bar(changed_future, i, SYMBOL, cfg, None)
+
+
+# --- enabled switch -----------------------------------------------------------
+
+def test_disabled_pair_opens_no_new_trades(monkeypatch):
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: "BUY")
+    cfg = {**BASE_CFG, "enabled": False}
+    assert on_bar(candles([1.0]), 0, SYMBOL, cfg, None) == Decision("HOLD", "Pair disabled")
+
+
+@pytest.mark.parametrize(("side", "price", "reason"),
+                         [("long", 0.99, "Stop Loss"), ("short", 0.98, "Take Profit")])
+def test_disabled_pair_still_manages_open_position(no_signals, side, price, reason):
+    cfg = {**BASE_CFG, "enabled": False}
+    pos = new_position(side, 1.0, cfg)
+    assert on_bar(candles([price]), 0, SYMBOL, cfg, pos) == Decision("EXIT", reason)
+
+
+def test_disabled_pair_ladder_keeps_working(no_signals):
+    cfg = {**BASE_CFG, "enabled": False, "trail_tp_enabled": True}
+    pos = new_position("long", 1.0, cfg)
+    df = candles([1.026, 1.024])
+    assert on_bar(df, 0, SYMBOL, cfg, pos).action == "HOLD"   # locks 2.5%
+    assert on_bar(df, 1, SYMBOL, cfg, pos).action == "EXIT"   # falls back
+
+
+def test_missing_enabled_key_counts_as_enabled(monkeypatch):
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: "BUY")
+    assert on_bar(candles([1.0]), 0, SYMBOL, BASE_CFG, None).action == "BUY"

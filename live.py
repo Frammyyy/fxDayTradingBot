@@ -214,6 +214,28 @@ def handle_symbol(
     return decision
 
 
+def should_process(
+    symbol: str,
+    config: dict[str, Any],
+    broker: Broker,
+    positions: dict[str, Position | None],
+) -> bool:
+    """Whether this pair needs work this loop (and its candles fetched).
+
+    Enabled pairs always do. A disabled pair only does while it still has an
+    open position at the broker, so that position keeps being managed until
+    it exits. Skipping disabled, flat pairs saves API calls.
+    """
+    if config.get("enabled", True):
+        return True
+    units, _ = broker.get_position(symbol)
+    if units == 0:
+        positions[symbol] = None
+        return False
+    logger.info("[%s] disabled, but managing open position until it exits", symbol)
+    return True
+
+
 def main_trade_loop(broker: OandaBroker | None = None) -> None:
     """Run forever: every 5 minutes, process each configured pair."""
     if broker is None:
@@ -229,6 +251,8 @@ def main_trade_loop(broker: OandaBroker | None = None) -> None:
         logger.info("Account balance: $%.2f", broker.get_balance())
 
         for symbol, cfg in PAIR_CONFIG.items():
+            if not should_process(symbol, cfg, broker, positions):
+                continue
             try:
                 bars = broker.get_candles(
                     symbol, cfg.get("lookback", DEFAULT_LOOKBACK), cfg.get("granularity", "M5")

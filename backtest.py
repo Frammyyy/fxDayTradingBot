@@ -18,7 +18,7 @@ from typing import Any
 
 import pandas as pd
 
-from settings import PAIR_CONFIG, TIME
+from settings import PAIR_CONFIG, TIME, enabled_pairs
 from STRATS import engine, strat
 from STRATS.engine import Position
 from market_data import load_candles
@@ -179,8 +179,15 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    data = {symbol: load_candles(symbol, refresh=args.refresh) for symbol in PAIR_CONFIG}
-    result = run_backtest(data)
+    # Cache every pair in settings (builds history for pairs you may enable
+    # later), but simulate only enabled pairs.
+    cached = {symbol: load_candles(symbol, refresh=args.refresh) for symbol in PAIR_CONFIG}
+    active = enabled_pairs()
+    if not active:
+        logger.warning("No pairs enabled in settings.py; nothing to backtest.")
+        return
+    logger.info("Backtesting enabled pairs: %s", ", ".join(active))
+    result = run_backtest({symbol: cached[symbol] for symbol in active})
     trades, balance = result.trades, result.final_balance
 
     if not trades:

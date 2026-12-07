@@ -2,7 +2,7 @@
 
 import pytest
 
-from settings import PAIR_CONFIG, TIME
+from settings import DEFAULT_STRATEGY, PAIR_CONFIG, TIME, enabled_pairs
 from symbols import split_pair
 from trading_hours import parse_hhmm
 
@@ -10,7 +10,7 @@ REQUIRED_KEYS = {
     "rsi_period", "rsi_up", "rsi_down",
     "ema_short", "ema_long",
     "position_size", "sl_pct", "tp_pct",
-    "trail_tp_enabled", "trail_tp_step", "trail_tp_decay",
+    "trail_tp_enabled", "trail_tp_step", "trail_tp_decay", "enabled",
 }
 
 PAIRS = sorted(PAIR_CONFIG)
@@ -71,3 +71,27 @@ def test_lookback_is_long_enough_for_indicators(symbol):
     assert cfg.get("lookback", 100) >= 3 * longest, (
         f"{symbol}: lookback {cfg.get('lookback', 100)} < 3 x {longest}; raise lookback"
     )
+
+
+
+@pytest.mark.parametrize("symbol", PAIRS)
+def test_enabled_is_a_real_bool(symbol):
+    # "False" (a string) would be truthy and silently enable the pair.
+    assert isinstance(PAIR_CONFIG[symbol]["enabled"], bool)
+
+
+def test_at_least_one_pair_enabled():
+    assert enabled_pairs(), "no pair has enabled=True: the bot would never trade"
+
+
+def test_enabled_pairs_follows_the_flags(monkeypatch):
+    for sym in PAIR_CONFIG:
+        monkeypatch.setitem(PAIR_CONFIG[sym], "enabled", sym == "USD_CAD")
+    assert enabled_pairs() == ["USD_CAD"]
+
+
+def test_each_pair_has_its_own_settings_dict():
+    # If pairs shared one dict, changing GBP_USD would silently change EUR_USD.
+    dicts = list(PAIR_CONFIG.values())
+    assert len({id(d) for d in dicts}) == len(dicts)
+    assert all(d is not DEFAULT_STRATEGY for d in dicts)

@@ -19,32 +19,60 @@ TIME: dict[str, str] = {
 }
 
 # ---------------------------------------------------------------
-# PER-SYMBOL STRATEGY SETTINGS
+# DEFAULT STRATEGY SETTINGS
 # ---------------------------------------------------------------
-# One entry per symbol, keyed by OANDA instrument name.
-PAIR_CONFIG: dict[str, dict[str, Any]] = {
-    "EUR_USD": {
-        # -- RSI settings (rsi_strat.py) --
-        "rsi_period": 14,  # lookback window for RSI
-        "rsi_up": 55,  # overbought threshold -> SELL signal
-        "rsi_down": 45,  # oversold threshold -> BUY signal
-        # -- EMA settings (ema_strat.py) --
-        "ema_short": 12,  # fast EMA period
-        "ema_long": 26,  # slow EMA period
-        # -- Order sizing / risk --
-        "position_size": 1000,  # units per trade
-        "sl_pct": 0.01,  # stop-loss as a fraction of entry (1%)
-        "tp_pct": 0.02,  # take-profit as a fraction of entry (2%)
-        # -- Data fetching --
-        "lookback": 100,  # number of candles to pull
-        "granularity": "M5",  # candle size, e.g. M1, M5, M15, H1
-        # -- Trailing take-profit ladder (dynamic_tp_sl.py) --
-        # On: tp_pct becomes the first rung instead of a fixed exit. Reaching a
-        #     rung locks it as the new stop; the next rung is trail_tp_step higher.
-        # Off: fixed tp_pct exit. The stop-loss (sl_pct) applies either way.
-        # Intended for lower-volatility pairs (hypothesis: verify in backtest).
-        "trail_tp_enabled": False,
-        "trail_tp_step": 0.005,  # distance between rungs (0.5%)
-        "trail_tp_decay": 1.0,  # step multiplier per rung; < 1 caps total profit
-    },
+# Every pair starts from these values. Override a value per pair below only
+# with evidence (e.g. a sweep result that held up out-of-sample): per-pair
+# tuning on little data is the fastest way to overfit.
+DEFAULT_STRATEGY: dict[str, Any] = {
+    # -- RSI settings (rsi_strat.py) --
+    "rsi_period": 14,  # lookback window for RSI
+    "rsi_up": 55,  # overbought threshold -> SELL signal
+    "rsi_down": 45,  # oversold threshold -> BUY signal
+    # -- EMA settings (ema_strat.py) --
+    "ema_short": 12,  # fast EMA period
+    "ema_long": 26,  # slow EMA period
+    # -- Order sizing / risk --
+    "position_size": 1000,  # units per trade
+    "sl_pct": 0.01,  # stop-loss as a fraction of entry (1%)
+    "tp_pct": 0.02,  # take-profit as a fraction of entry (2%)
+    # -- Data fetching --
+    "lookback": 100,  # number of candles to pull
+    "granularity": "M5",  # candle size, e.g. M1, M5, M15, H1
+    # -- Trailing take-profit ladder (dynamic_tp_sl.py) --
+    # On: tp_pct becomes the first rung instead of a fixed exit. Reaching a
+    #     rung locks it as the new stop; the next rung is trail_tp_step higher.
+    # Off: fixed tp_pct exit. The stop-loss (sl_pct) applies either way.
+    # Intended for lower-volatility pairs (hypothesis: verify in backtest).
+    "trail_tp_enabled": False,
+    "trail_tp_step": 0.005,  # distance between rungs (0.5%)
+    "trail_tp_decay": 1.0,  # step multiplier per rung; < 1 caps total profit
 }
+
+
+def _pair(enabled: bool, **overrides: Any) -> dict[str, Any]:
+    """A pair's settings: a fresh COPY of the defaults plus overrides.
+
+    Each pair gets its own dict, so changing one pair never changes another.
+    """
+    return {**DEFAULT_STRATEGY, "enabled": enabled, **overrides}
+
+
+# ---------------------------------------------------------------
+# PAIRS
+# ---------------------------------------------------------------
+# enabled=True:  the bot may open new trades on this pair.
+# enabled=False: no NEW trades. A position that is already open keeps being
+#                managed (stop-loss / take-profit / ladder) until it exits.
+# Candles are cached for every pair listed here, enabled or not, so history
+# builds up for pairs you may trade later (python backtest.py --refresh).
+PAIR_CONFIG: dict[str, dict[str, Any]] = {
+    "EUR_USD": _pair(enabled=True),
+    "GBP_USD": _pair(enabled=False),
+    "USD_CAD": _pair(enabled=False),
+}
+
+
+def enabled_pairs() -> list[str]:
+    """Pairs the bot may open new trades on, in settings order."""
+    return [symbol for symbol, cfg in PAIR_CONFIG.items() if cfg.get("enabled", False)]
