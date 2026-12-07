@@ -172,31 +172,22 @@ def main_trade_loop():
                 exit_trade, reason = strat.generate_exit_signal(bars, len(bars) - 1, state['position_type'], symbol)
                 entry_price = state['entry_price']
 
-                # Check trailing TP/SL if enabled and trailing state exists
-                if cfg.get('trail_tp_enabled') and state['trailing_state']:
-                    triggered, trail_reason = dynamic_tp_sl.update_trailing_tp(
+                # Trailing take-profit ladder (per-pair switch in settings.py)
+                if not exit_trade and cfg.get('trail_tp_enabled'):
+                    if state['trailing_state'] is None:
+                        state['trailing_state'] = dynamic_tp_sl.initialize_trailing_state(cfg)
+                    exit_trade, reason = dynamic_tp_sl.update_trailing_tp(
                         state['trailing_state'],
                         close_price,
                         entry_price,
                         state['position_type'],
-                        decay=cfg.get('trail_tp_decay', 0.5)
                     )
-                    if triggered:
-                        exit_trade, reason = True, trail_reason
 
-                sl = cfg['sl_pct']
-                tp = cfg['tp_pct']
-
-                # Check normal stop loss and take profit exits if not already exiting
+                # Stop-loss always; fixed take-profit only when trailing is off
                 if not exit_trade:
-                    if state['position_type'] == "long" and (
-                        close_price <= entry_price * (1 - sl) or close_price >= entry_price * (1 + tp)
-                    ):
-                        exit_trade, reason = True, "Stop Loss or Take Profit"
-                    elif state['position_type'] == "short" and (
-                        close_price >= entry_price * (1 + sl) or close_price <= entry_price * (1 - tp)
-                    ):
-                        exit_trade, reason = True, "Stop Loss or Take Profit"
+                    exit_trade, reason = dynamic_tp_sl.fixed_exit(
+                        close_price, entry_price, state['position_type'], cfg
+                    )
 
                 if exit_trade:
                     qty = abs(int(pos_units))

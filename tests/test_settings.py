@@ -10,6 +10,7 @@ REQUIRED_KEYS = {
     "rsi_period", "rsi_up", "rsi_down",
     "ema_short", "ema_long",
     "position_size", "sl_pct", "tp_pct",
+    "trail_tp_enabled", "trail_tp_step", "trail_tp_decay",
 }
 
 PAIRS = sorted(PAIR_CONFIG)
@@ -43,3 +44,16 @@ def test_values_make_sense(symbol):
 
 def test_trading_hours_parse_and_are_ordered():
     assert parse_hhmm(TIME["START"]) < parse_hhmm(TIME["END"])
+
+
+@pytest.mark.parametrize("symbol", PAIRS)
+def test_trailing_settings_make_sense(symbol):
+    cfg = PAIR_CONFIG[symbol]
+    assert isinstance(cfg["trail_tp_enabled"], bool)
+    assert 0 < cfg["trail_tp_step"] < 1
+    # decay < 1 makes the rung steps a geometric series with a finite sum,
+    # so the ladder could never lock more than tp_pct + step / (1 - decay).
+    assert cfg["trail_tp_decay"] >= 1, (
+        f"{symbol}: trail_tp_decay < 1 caps the ladder at "
+        f"{(cfg['tp_pct'] + cfg['trail_tp_step'] / (1 - cfg['trail_tp_decay'])) * 100:.2f}% profit"
+    )
