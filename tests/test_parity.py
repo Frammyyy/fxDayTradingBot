@@ -24,6 +24,23 @@ from trading_hours import in_trading_window
 SYMBOL = "EUR_USD"
 N_BARS = 600
 
+# Fixed strategy values for this test. The test must not depend on whatever
+# is currently in settings.py: tuning your settings should never break it.
+PINNED = {
+    "rsi_period": 14, "rsi_up": 55, "rsi_down": 45,
+    "ema_short": 12, "ema_long": 26,
+    "position_size": 1000, "sl_pct": 0.01, "tp_pct": 0.02,
+    "lookback": 100, "granularity": "M5",
+    "trail_tp_enabled": False, "trail_tp_step": 0.005, "trail_tp_decay": 1.0,
+}
+
+
+@pytest.fixture(autouse=True)
+def pinned_settings(monkeypatch):
+    """Replace the pair's settings (in place, so strat.py sees them too)."""
+    for key, value in PINNED.items():
+        monkeypatch.setitem(PAIR_CONFIG[SYMBOL], key, value)
+
 
 def random_walk(seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
