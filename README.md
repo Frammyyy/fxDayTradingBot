@@ -1,5 +1,7 @@
 # Modular Multi-Broker Trading Bot
 
+[![tests](https://github.com/Frammyyy/fxDayTradingBot/actions/workflows/tests.yml/badge.svg)](https://github.com/Frammyyy/fxDayTradingBot/actions/workflows/tests.yml)
+
 A fully modular, Python-based trading bot designed for both live trading and backtesting across multiple brokers such as **OANDA**, **Interactive Brokers (IBKR)**, and **Alpaca**.
 Built with a focus on **scalability**, **custom strategy integration**, and **dynamic risk management**.
 
