@@ -1,4 +1,4 @@
-"""Backtester. Reads the same settings.py and strategy code as live.py.
+"""Backtester. Every decision comes from STRATS/engine.py, same as live.py.
 
 Data loading (yfinance) is kept separate from the simulation (run_backtest)
 so tests can feed synthetic candles without touching the network.
@@ -7,12 +7,14 @@ so tests can feed synthetic candles without touching the network.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
 
 from settings import PAIR_CONFIG, TIME
-from STRATS import strat
+from STRATS import engine, strat
+from STRATS.engine import Position
 from symbols import quote_currency, split_pair, to_yfinance
 from trading_hours import in_trading_window
 
@@ -56,19 +58,35 @@ def profit_in_usd(profit_in_quote: float, symbol: str, exit_price: float) -> flo
     raise NotImplementedError(f"USD conversion for cross pair {symbol} is not supported")
 
 
+@dataclass
+class BacktestResult:
+    """Output of run_backtest.
+
+    Attributes:
+        trades: One dict per entry and per exit, in time order.
+        final_balance: Balance after all closed trades (USD).
+        open_positions: Positions still open when the data ran out. Their
+            P&L is NOT in final_balance; report them rather than hide them.
+    """
+
+    trades: list[dict[str, Any]]
+    final_balance: float
+    open_positions: dict[str, Position] = field(default_factory=dict)
+
+
 def run_backtest(
     data: dict[str, pd.DataFrame],
     initial_balance: float = INITIAL_BALANCE,
-) -> tuple[list[dict[str, Any]], float]:
+) -> BacktestResult:
     """Simulate the strategy over historical candles.
+
+    Every decision comes from STRATS.engine.on_bar, the same function live.py
+    uses. This driver only simulates fills, costs and the balance.
 
     Args:
         data: OANDA symbol -> DataFrame with a tz-aware index and a 'Close'
             column. Every symbol must exist in settings.PAIR_CONFIG.
         initial_balance: Starting account balance in USD.
-
-    Returns:
-        (trades, final_balance)
     """
     unknown = set(data) - set(PAIR_CONFIG)
     if unknown:
@@ -84,19 +102,15 @@ def run_backtest(
         frames.append(df)
     combined = pd.concat(frames).sort_index()
 
-    symbol_state = {
-        sym: {"in_position": False, "position_type": None, "entry_price": None}
-        for sym in data
-    }
+    positions: dict[str, Position | None] = {sym: None for sym in data}
 
     for idx, row in combined.iterrows():
         if not in_trading_window(idx, TIME["START"], TIME["END"]):
             continue
 
         symbol = row["Symbol"]
-        state = symbol_state[symbol]
         cfg = PAIR_CONFIG[symbol]
-        close_price = row["Close"]
+        close_price = float(row["Close"])
 
         # TODO(issue 5): this re-filters the whole DataFrame every row -> O(n^2).
         symbol_df = combined[combined["Symbol"] == symbol]
@@ -105,49 +119,31 @@ def run_backtest(
         except KeyError:
             continue
 
-        # ENTRY
-        if not state["in_position"]:
-            signal = strat.generate_entry_signal(symbol_df, index=i, symbol=symbol)
-            if signal == "BUY":
-                state.update({"in_position": True, "position_type": "long", "entry_price": close_price})
-                trades.append({"Date": idx, "Type": "Buy", "Price": close_price, "Symbol": symbol})
-            elif signal == "SELL":
-                state.update({"in_position": True, "position_type": "short", "entry_price": close_price})
-                trades.append({"Date": idx, "Type": "Short Sell", "Price": close_price, "Symbol": symbol})
+        position = positions[symbol]
+        decision = engine.on_bar(symbol_df, i, symbol, cfg, position)
+
+        if decision.action in ("BUY", "SELL"):
+            side = "long" if decision.action == "BUY" else "short"
+            positions[symbol] = engine.new_position(side, close_price, cfg)
+            trades.append({
+                "Date": idx,
+                "Type": "Buy" if side == "long" else "Short Sell",
+                "Price": close_price,
+                "Reason": decision.reason,
+                "Symbol": symbol,
+            })
             continue
 
-        # EXIT
-        entry_price = state["entry_price"]
-        position_type = state["position_type"]
-        if position_type == "long":
-            stop_loss = entry_price * (1 - cfg["sl_pct"])
-            take_profit = entry_price * (1 + cfg["tp_pct"])
-        else:
-            stop_loss = entry_price * (1 + cfg["sl_pct"])
-            take_profit = entry_price * (1 - cfg["tp_pct"])
-
-        exit_trade, reason = strat.generate_exit_signal(
-            symbol_df, index=i, position_type=position_type, symbol=symbol
-        )
-        if not exit_trade:
-            if position_type == "long" and close_price <= stop_loss:
-                exit_trade, reason = True, "Stop Loss"
-            elif position_type == "long" and close_price >= take_profit:
-                exit_trade, reason = True, "Take Profit"
-            elif position_type == "short" and close_price >= stop_loss:
-                exit_trade, reason = True, "Stop Loss"
-            elif position_type == "short" and close_price <= take_profit:
-                exit_trade, reason = True, "Take Profit"
-
-        if not exit_trade:
+        if decision.action != "EXIT":
             continue
 
-        if position_type == "long":
+        assert position is not None
+        if position.side == "long":
             exit_price = close_price - SLIPPAGE
-            profit = (exit_price - entry_price) * cfg["position_size"]
+            profit = (exit_price - position.entry_price) * cfg["position_size"]
         else:
             exit_price = close_price + SLIPPAGE
-            profit = (entry_price - exit_price) * cfg["position_size"]
+            profit = (position.entry_price - exit_price) * cfg["position_size"]
 
         profit = profit_in_usd(profit, symbol, exit_price)
         profit -= max(COMMISSION_RATE * cfg["position_size"] * close_price, 0.01)
@@ -155,24 +151,29 @@ def run_backtest(
 
         trades.append({
             "Date": idx,
-            "Type": "Sell" if position_type == "long" else "Buy to Cover",
+            "Type": "Sell" if position.side == "long" else "Buy to Cover",
             "Price": close_price,
             "Profit": profit,
             "Balance": balance,
-            "Reason": reason,
+            "Reason": decision.reason,
             "Symbol": symbol,
         })
         logger.info("%s exit %s %s: profit %.2f, balance %.2f (%s)",
-                    idx, symbol, position_type, profit, balance, reason)
-        state.update({"in_position": False, "position_type": None, "entry_price": None})
+                    idx, symbol, position.side, profit, balance, decision.reason)
+        positions[symbol] = None
 
-    return trades, balance
+    still_open = {sym: pos for sym, pos in positions.items() if pos is not None}
+    for sym, pos in still_open.items():
+        logger.warning("%s %s position still open at end of data (entry %s); "
+                       "not included in final balance", sym, pos.side, pos.entry_price)
+    return BacktestResult(trades, balance, still_open)
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     data = {symbol: get_data(symbol) for symbol in PAIR_CONFIG}
-    trades, balance = run_backtest(data)
+    result = run_backtest(data)
+    trades, balance = result.trades, result.final_balance
 
     if not trades:
         logger.warning("No trades executed.")

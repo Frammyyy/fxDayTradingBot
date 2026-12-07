@@ -16,6 +16,10 @@ def make_candles(prices, start="2026-12-02 14:00"):
     return pd.DataFrame({"Close": prices}, index=idx)
 
 
+def exits(trades):
+    return [t for t in trades if t["Type"] in ("Sell", "Buy to Cover")]
+
+
 @pytest.fixture
 def buy_on_first_bar(monkeypatch):
     """Force a single long entry on the first bar and no signal-based exits,
@@ -32,9 +36,9 @@ def buy_on_first_bar(monkeypatch):
 
 def test_runs_with_oanda_symbol_names():
     # The old backtest crashed here with KeyError: 'EURUSD=X'.
-    trades, balance = backtest.run_backtest({SYMBOL: make_candles([1.10] * 50)})
-    assert trades == []
-    assert balance == backtest.INITIAL_BALANCE
+    result = backtest.run_backtest({SYMBOL: make_candles([1.10] * 50)})
+    assert result.trades == []
+    assert result.final_balance == backtest.INITIAL_BALANCE
 
 
 def test_unknown_symbol_fails_loudly():
@@ -43,7 +47,7 @@ def test_unknown_symbol_fails_loudly():
 
 
 def test_no_data_rows_means_no_trades():
-    trades, _ = backtest.run_backtest({SYMBOL: make_candles([1.10])})
+    trades = backtest.run_backtest({SYMBOL: make_candles([1.10])}).trades
     assert trades == []
 
 
@@ -51,35 +55,35 @@ def test_stop_loss_uses_sl_pct_from_settings(monkeypatch, buy_on_first_bar):
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "sl_pct", 0.01)
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.50)
     # Entry at 1.0000; stop at exactly 0.9900 (price exactly at the stop exits).
-    trades, _ = backtest.run_backtest({SYMBOL: make_candles([1.0, 0.995, 0.99, 0.98])})
-    exits = [t for t in trades if "Reason" in t]
-    assert len(exits) == 1
-    assert exits[0]["Reason"] == "Stop Loss"
-    assert exits[0]["Price"] == 0.99
+    trades = backtest.run_backtest({SYMBOL: make_candles([1.0, 0.995, 0.99, 0.98])}).trades
+    exit_rows = exits(trades)
+    assert len(exit_rows) == 1
+    assert exit_rows[0]["Reason"] == "Stop Loss"
+    assert exit_rows[0]["Price"] == 0.99
 
 
 def test_changing_settings_changes_the_backtest(monkeypatch, buy_on_first_bar):
     # Same candles, wider stop: the 0.99 bar must no longer trigger an exit.
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "sl_pct", 0.05)
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.50)
-    trades, _ = backtest.run_backtest({SYMBOL: make_candles([1.0, 0.995, 0.99, 0.98])})
-    assert [t for t in trades if "Reason" in t] == []
+    trades = backtest.run_backtest({SYMBOL: make_candles([1.0, 0.995, 0.99, 0.98])}).trades
+    assert exits(trades) == []
 
 
 def test_take_profit(monkeypatch, buy_on_first_bar):
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "sl_pct", 0.50)
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.02)
-    trades, _ = backtest.run_backtest({SYMBOL: make_candles([1.0, 1.01, 1.02, 1.03])})
-    exits = [t for t in trades if "Reason" in t]
-    assert exits[0]["Reason"] == "Take Profit"
-    assert exits[0]["Price"] == 1.02
+    trades = backtest.run_backtest({SYMBOL: make_candles([1.0, 1.01, 1.02, 1.03])}).trades
+    exit_rows = exits(trades)
+    assert exit_rows[0]["Reason"] == "Take Profit"
+    assert exit_rows[0]["Price"] == 1.02
 
 
 def test_candles_outside_trading_hours_are_skipped(monkeypatch, buy_on_first_bar):
     # Saturday candles: nothing should trade even with a forced BUY.
-    trades, _ = backtest.run_backtest(
+    trades = backtest.run_backtest(
         {SYMBOL: make_candles([1.0, 0.9, 0.8], start="2026-12-05 15:00")}
-    )
+    ).trades
     assert trades == []
 
 

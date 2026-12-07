@@ -1,213 +1,251 @@
-import time
-import pytz
+"""Live trading driver (OANDA practice account).
+
+All trading decisions come from STRATS/engine.py. This file only:
+  - fetches candles and the broker's position,
+  - turns engine decisions into orders,
+  - logs trades.
+
+The broker is passed in (dependency injection), so handle_symbol() can be
+tested with a fake broker and no credentials. Nothing connects to OANDA
+until main_trade_loop() runs.
+"""
+
+from __future__ import annotations
+
 import datetime
-import pandas as pd
+import logging
 import os
-from STRATS import strat, dynamic_tp_sl
-from config import load_credentials
-from settings import TIME, PAIR_CONFIG
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
+
+import pandas as pd
+import pytz
+
+from settings import PAIR_CONFIG, TIME
+from STRATS import engine, strat
+from STRATS.engine import Decision, Position
 from trading_hours import in_trading_window
-import oandapyV20
-import oandapyV20.endpoints.orders as orders
-import oandapyV20.endpoints.positions as positions
-import oandapyV20.endpoints.accounts as accounts
-import oandapyV20.endpoints.instruments as instruments
 
-# --GLOBAL-- #
-CREDS = load_credentials()  # fails fast with a clear message if .env is incomplete
-client = oandapyV20.API(access_token=CREDS.token, environment=CREDS.environment)
-ACCOUNT_ID = CREDS.account_id
-START_TIME = TIME['START']
-END_TIME = TIME['END']
-LOOPBACK = 100
+logger = logging.getLogger(__name__)
 
-# --FUNCTIONS-- #
+DEFAULT_LOOKBACK = 100
+LOOP_SECONDS = 300
+CLOSED_SLEEP_SECONDS = 60
+TRADE_LOG_FILE = "trade_log.csv"
 
-def is_market_open():
-    """Return True if the bot may trade now (shared rule in trading_hours.py)."""
-    now = datetime.datetime.now(tz=pytz.utc)
-    return in_trading_window(now, START_TIME, END_TIME)
 
-def get_price_data(symbol, lookback=LOOPBACK, granularity="M5"):
-    """
-    Fetch historical candle close prices for lookback periods with given granularity.
-    :return: DataFrame with datetime index and 'Close' price column.
-    """
-    try:
-        params = {
-            "count": lookback,
-            "granularity": granularity,
-            "price": "M"  # midpoint prices (bid/ask average)
-        }
+class Broker(Protocol):
+    """What the live driver needs from a broker. OandaBroker implements it;
+    tests use a fake."""
+
+    def get_position(self, symbol: str) -> tuple[float, float]:
+        """Return (net units, average price). Units > 0 long, < 0 short, 0 flat."""
+        ...
+
+    def submit_order(self, symbol: str, units: int) -> None:
+        """Send a market order. Positive units buy, negative units sell."""
+        ...
+
+
+TradeLogger = Callable[[str, str, int, float, str], None]
+
+
+class OandaBroker:
+    """OANDA v20 REST implementation of Broker, plus candle and balance calls."""
+
+    def __init__(self, token: str, account_id: str, environment: str) -> None:
+        import oandapyV20  # imported here so tests don't need a connection
+
+        self.client = oandapyV20.API(access_token=token, environment=environment)
+        self.account_id = account_id
+
+    @classmethod
+    def from_env(cls) -> OandaBroker:
+        """Build from .env / environment variables (see config.py)."""
+        from config import load_credentials
+
+        creds = load_credentials()
+        return cls(creds.token, creds.account_id, creds.environment)
+
+    def get_candles(self, symbol: str, lookback: int, granularity: str) -> pd.DataFrame:
+        """Completed mid-price candles as a DataFrame with a UTC index and 'Close'."""
+        import oandapyV20.endpoints.instruments as instruments
+
+        params = {"count": lookback, "granularity": granularity, "price": "M"}
         r = instruments.InstrumentsCandles(instrument=symbol, params=params)
-        client.request(r)
-        candles = r.response['candles']
-
-        data = []
-        for candle in candles:
-            if candle['complete']:
-                time_str = candle['time']
-                close_price = float(candle['mid']['c'])
-                data.append({'time': pd.to_datetime(time_str), 'Close': close_price})
-
-        df = pd.DataFrame(data)
-        df.set_index('time', inplace=True)
-        df.index = df.index.tz_convert('UTC')
-
-        # Calculate indicators using your strat module
-        df = strat.calculate_indicators(df, symbol)
+        self.client.request(r)
+        rows = [
+            {"time": pd.to_datetime(c["time"]), "Close": float(c["mid"]["c"])}
+            for c in r.response["candles"]
+            if c["complete"]
+        ]
+        if not rows:
+            return pd.DataFrame(columns=["Close"])
+        df = pd.DataFrame(rows).set_index("time")
+        df.index = df.index.tz_convert("UTC")
         return df
 
-    except Exception as e:
-        print(f"[ERROR] Could not fetch historical data for {symbol}: {e}")
-        return pd.DataFrame()
+    def get_position(self, symbol: str) -> tuple[float, float]:
+        import oandapyV20.endpoints.positions as positions
 
-def log_trade(trade_type, symbol, qty, price, reason):
-    filename = 'trade_log.csv'
-    timestamp = datetime.datetime.now(tz=pytz.utc).strftime("%Y-%m-%d %H:%M:%S")
-    new_row = pd.DataFrame([{
-        'timestamp': timestamp,
-        'trade_type': trade_type,
-        'symbol': symbol,
-        'quantity': qty,
-        'price': price,
-        'reason': reason
+        r = positions.PositionDetails(accountID=self.account_id, instrument=symbol)
+        try:
+            self.client.request(r)
+        except Exception:
+            # TODO(error handling PR): an API failure is reported as "flat",
+            # which can cause a duplicate entry. Kept as-is in this refactor.
+            logger.exception("[%s] could not fetch position; treating as flat", symbol)
+            return 0.0, 0.0
+        net = r.response["position"]["net"]
+        return float(net["units"]), float(net.get("averagePrice", 0) or 0)
+
+    def submit_order(self, symbol: str, units: int) -> None:
+        import oandapyV20.endpoints.orders as orders
+
+        data = {
+            "order": {
+                "instrument": symbol,
+                "units": str(units),
+                "type": "MARKET",
+                "positionFill": "DEFAULT",
+            }
+        }
+        self.client.request(orders.OrderCreate(accountID=self.account_id, data=data))
+
+    def get_balance(self) -> float:
+        import oandapyV20.endpoints.accounts as accounts
+
+        r = accounts.AccountDetails(accountID=self.account_id)
+        self.client.request(r)
+        return float(r.response["account"]["balance"])
+
+
+def is_market_open() -> bool:
+    """Return True if the bot may trade now (shared rule in trading_hours.py)."""
+    now = datetime.datetime.now(tz=pytz.utc)
+    return in_trading_window(now, TIME["START"], TIME["END"])
+
+
+def log_trade(trade_type: str, symbol: str, qty: int, price: float, reason: str) -> None:
+    """Append one trade to trade_log.csv."""
+    row = pd.DataFrame([{
+        "timestamp": datetime.datetime.now(tz=pytz.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "trade_type": trade_type,
+        "symbol": symbol,
+        "quantity": qty,
+        "price": price,
+        "reason": reason,
     }])
-    if os.path.isfile(filename):
-        df = pd.read_csv(filename)
-        df = pd.concat([df, new_row], ignore_index=True)
+    row.to_csv(TRADE_LOG_FILE, mode="a", header=not os.path.isfile(TRADE_LOG_FILE), index=False)
+
+
+def sync_with_broker(
+    position: Position | None, units: float, avg_price: float, config: dict[str, Any]
+) -> Position | None:
+    """Reconcile local state with the broker, which is the source of truth.
+
+    - Broker flat -> no local position.
+    - Broker has a position we don't track (e.g. after a restart) -> adopt it
+      at the broker's average price.
+    - Otherwise keep the local position (and its ladder state).
+    """
+    if units == 0:
+        return None
+    if position is None:
+        side = "long" if units > 0 else "short"
+        logger.info("Adopting existing %s position at %s from broker", side, avg_price)
+        return engine.new_position(side, avg_price, config)
+    return position
+
+
+def handle_symbol(
+    symbol: str,
+    config: dict[str, Any],
+    bars: pd.DataFrame,
+    broker: Broker,
+    positions: dict[str, Position | None],
+    trade_logger: TradeLogger = log_trade,
+) -> Decision:
+    """Run one bar for one pair: sync, ask the engine, act on the decision.
+
+    Args:
+        bars: Candles with indicators calculated; the last row is the newest
+            completed candle.
+        positions: symbol -> local Position (or None). Updated in place.
+
+    Returns:
+        The engine's decision (useful for logging and tests).
+    """
+    units, avg_price = broker.get_position(symbol)
+    position = sync_with_broker(positions.get(symbol), units, avg_price, config)
+
+    decision = engine.on_bar(bars, len(bars) - 1, symbol, config, position)
+    close_price = float(bars["Close"].iloc[-1])
+    qty = int(config["position_size"])
+
+    if decision.action == "BUY":
+        logger.info("[%s] BUY %s @ %s", symbol, qty, close_price)
+        broker.submit_order(symbol, qty)
+        position = engine.new_position("long", close_price, config)
+        trade_logger("ENTRY", symbol, qty, close_price, decision.reason)
+
+    elif decision.action == "SELL":
+        logger.info("[%s] SELL %s @ %s", symbol, qty, close_price)
+        broker.submit_order(symbol, -qty)
+        position = engine.new_position("short", close_price, config)
+        trade_logger("ENTRY", symbol, -qty, close_price, decision.reason)
+
+    elif decision.action == "EXIT":
+        assert position is not None
+        close_units = abs(int(units))
+        signed = -close_units if position.side == "long" else close_units
+        logger.info("[%s] close %s %s @ %s (%s)", symbol, position.side, close_units,
+                    close_price, decision.reason)
+        broker.submit_order(symbol, signed)
+        trade_logger("EXIT", symbol, signed, close_price,
+                     f"{decision.reason} (closing {position.side.upper()})")
+        position = None
+
     else:
-        df = new_row
-    df.to_csv(filename, index=False)
+        logger.debug("[%s] HOLD (%s)", symbol, position.side if position else "flat")
 
-def submit_order(symbol, units, order_type="MARKET"):
-    data = {
-        "order": {
-            "instrument": symbol,
-            "units": str(units),
-            "type": order_type,
-            "positionFill": "DEFAULT"
-        }
-    }
-    r = orders.OrderCreate(accountID=ACCOUNT_ID, data=data)
-    client.request(r)
+    positions[symbol] = position
+    return decision
 
-def get_position(symbol):
-    r = positions.PositionDetails(accountID=ACCOUNT_ID, instrument=symbol)
-    try:
-        client.request(r)
-        net_pos = float(r.response['position']['net']['units'])
-        avg_price = float(r.response['position']['net']['averagePrice'])
-        return net_pos, avg_price
-    except Exception:
-        return 0, 0
 
-def get_account_balance():
-    r = accounts.AccountDetails(accountID=ACCOUNT_ID)
-    client.request(r)
-    return float(r.response['account']['balance'])
-
-def main_trade_loop():
-    # Initialize per-symbol state dict with trailing TP state if enabled
-    symbol_state = {
-        sym: {
-            'in_position': False,
-            'position_type': None,
-            'entry_price': None,
-            'trailing_state': dynamic_tp_sl.initialize_trailing_state(cfg) if cfg.get('trail_tp_enabled') else None
-        }
-        for sym, cfg in PAIR_CONFIG.items()
-    }
+def main_trade_loop(broker: OandaBroker | None = None) -> None:
+    """Run forever: every 5 minutes, process each configured pair."""
+    if broker is None:
+        broker = OandaBroker.from_env()
+    positions: dict[str, Position | None] = {sym: None for sym in PAIR_CONFIG}
 
     while True:
         if not is_market_open():
-            print("Market closed. Sleeping 60s...")
-            time.sleep(60)
+            logger.info("Outside trading hours. Sleeping %ss.", CLOSED_SLEEP_SECONDS)
+            time.sleep(CLOSED_SLEEP_SECONDS)
             continue
 
-        cash = (get_account_balance())
-        print(f"Account cash: ${cash:.2f}")
+        logger.info("Account balance: $%.2f", broker.get_balance())
 
         for symbol, cfg in PAIR_CONFIG.items():
-            bars = get_price_data(symbol, lookback=cfg.get('lookback', 100), granularity=cfg.get('granularity', "M5"))
-            if bars.empty:
-                print(f"[{symbol}] No bars received.")
+            try:
+                bars = broker.get_candles(
+                    symbol, cfg.get("lookback", DEFAULT_LOOKBACK), cfg.get("granularity", "M5")
+                )
+            except Exception:
+                logger.exception("[%s] could not fetch candles", symbol)
                 continue
+            if bars.empty:
+                logger.warning("[%s] no candles received", symbol)
+                continue
+            bars = strat.calculate_indicators(bars, symbol)
+            handle_symbol(symbol, cfg, bars, broker, positions)
 
-            state = symbol_state[symbol]
-            close_price = bars.iloc[-1]['Close']
+        logger.info("Sleeping %ss.", LOOP_SECONDS)
+        time.sleep(LOOP_SECONDS)
 
-            pos_units, pos_price = get_position(symbol)
-            has_position = pos_units != 0
-
-            # Sync state if position exists on broker but not tracked locally
-            if has_position and not state['in_position']:
-                state.update({'in_position': True, 'position_type': 'long' if pos_units > 0 else 'short', 'entry_price': pos_price})
-            elif not has_position:
-                state.update({'in_position': False, 'position_type': None, 'entry_price': None})
-
-            if not state['in_position']:
-                # Reset trailing TP state on new position
-                state['trailing_state'] = dynamic_tp_sl.initialize_trailing_state(cfg) if cfg.get('trail_tp_enabled') else None
-
-                entry_signal = strat.generate_entry_signal(bars, len(bars) - 1, symbol)
-                qty = cfg['position_size']
-
-                if entry_signal == "BUY":
-                    print(f"[{symbol}] BUY {qty} @ {close_price}")
-                    submit_order(symbol, qty, "MARKET")
-                    state.update({'in_position': True, 'position_type': 'long', 'entry_price': close_price})
-                    log_trade("ENTRY", symbol, qty, close_price, "Long Entry Signal")
-
-                elif entry_signal == "SELL":
-                    print(f"[{symbol}] SELL {qty} @ {close_price}")
-                    submit_order(symbol, -qty, "MARKET")
-                    state.update({'in_position': True, 'position_type': 'short', 'entry_price': close_price})
-                    log_trade("ENTRY", symbol, -qty, close_price, "Short Entry Signal")
-
-                else:
-                    print(f"[{symbol}] HOLD - no entry signal")
-
-            else:
-                exit_trade, reason = strat.generate_exit_signal(bars, len(bars) - 1, state['position_type'], symbol)
-                entry_price = state['entry_price']
-
-                # Trailing take-profit ladder (per-pair switch in settings.py)
-                if not exit_trade and cfg.get('trail_tp_enabled'):
-                    if state['trailing_state'] is None:
-                        state['trailing_state'] = dynamic_tp_sl.initialize_trailing_state(cfg)
-                    exit_trade, reason = dynamic_tp_sl.update_trailing_tp(
-                        state['trailing_state'],
-                        close_price,
-                        entry_price,
-                        state['position_type'],
-                    )
-
-                # Stop-loss always; fixed take-profit only when trailing is off
-                if not exit_trade:
-                    exit_trade, reason = dynamic_tp_sl.fixed_exit(
-                        close_price, entry_price, state['position_type'], cfg
-                    )
-
-                if exit_trade:
-                    qty = abs(int(pos_units))
-                    if state['position_type'] == "long":
-                        print(f"[{symbol}] SELL {qty} @ {close_price} ({reason})")
-                        submit_order(symbol, -qty, "MARKET")
-                        log_trade("EXIT", symbol, -qty, close_price, f"{reason} (closing LONG)")
-                    else:
-                        print(f"[{symbol}] BUY to cover {qty} @ {close_price} ({reason})")
-                        submit_order(symbol, qty, "MARKET")
-                        log_trade("EXIT", symbol, qty, close_price, f"{reason} (closing SHORT)")
-
-                    # Reset local state after exit
-                    state.update({'in_position': False, 'position_type': None, 'entry_price': None, 'trailing_state': None})
-
-                else:
-                    print(f"[{symbol}] HOLDING {state['position_type']}")
-
-        print("Sleeping for 5 minutes...")
-        time.sleep(300)
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     main_trade_loop()
