@@ -6,6 +6,7 @@ import os
 from STRATS import strat, dynamic_tp_sl
 from config import load_credentials
 from settings import TIME, PAIR_CONFIG
+from trading_hours import in_trading_window
 import oandapyV20
 import oandapyV20.endpoints.orders as orders
 import oandapyV20.endpoints.positions as positions
@@ -23,15 +24,9 @@ LOOPBACK = 100
 # --FUNCTIONS-- #
 
 def is_market_open():
-    """
-    Checks for weekdays and given market hours
-    :return: True/False based on the check
-    """
-    eastern = pytz.timezone("US/Eastern")
-    now = datetime.datetime.now(tz=pytz.utc).astimezone(eastern)
-    start_time = datetime.datetime.strptime(START_TIME, "%H:%M").time()
-    end_time = datetime.datetime.strptime(END_TIME, "%H:%M").time()
-    return now.weekday() < 5 and start_time <= now.time() <= end_time
+    """Return True if the bot may trade now (shared rule in trading_hours.py)."""
+    now = datetime.datetime.now(tz=pytz.utc)
+    return in_trading_window(now, START_TIME, END_TIME)
 
 def get_price_data(symbol, lookback=LOOPBACK, granularity="M5"):
     """
