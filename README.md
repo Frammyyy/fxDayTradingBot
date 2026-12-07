@@ -24,9 +24,8 @@ if a variable is missing, and only accepts the `practice` environment.
 
 ### Core System
 
-* Modular architecture — Each broker and strategy runs independently.
+* One shared config (`settings.py`) and strategy code path used by both live and backtest.
 * Supports live and backtest environments.
-* Configurable broker settings stored under `/broker_configs/`.
 * Dynamic stop-loss and take-profit system with real-time trailing logic.
 
 ### 📈 Strategy Engine
@@ -51,11 +50,7 @@ if a variable is missing, and only accepts the `practice` environment.
 trading-bot/
 ├── live.py                # Live trading engine
 ├── backtest.py            # Backtesting engine
-├── broker_configs/        # Modular broker integrations
-│   ├── oanda_config.py
-│   ├── ibpkr_config.py
-│   ├── alpaca_config.py
-├── strats/                # Strategy folder
+├── STRATS/                # Strategy folder
 │   ├── ema_strat.py
 │   ├── macd_strat.py
 │   ├── rsi_strat.py
@@ -63,6 +58,8 @@ trading-bot/
 │   ├── dynamic_tp_sl.py
 ├── config.py              # Loads credentials from .env (never commit secrets)
 ├── settings.py            # Trading hours and per-pair strategy settings
+├── symbols.py             # Pair-name helpers (OANDA names everywhere; yfinance at the edge)
+├── trading_hours.py       # Shared trading-window rule for live and backtest
 ├── .env.example           # Template for your local .env
 ├── requirements.txt
 ├── tests/                 # pytest suite
