@@ -37,6 +37,7 @@ def test_split_pair_valid(symbol, expected):
         "EUR_",        # missing quote
         "EU1_USD",     # digits are not currency codes
         " EUR_USD",    # leading space: don't silently fix typos in config
+        "EUR_USD\n",   # trailing newline: re.match with "$" would wrongly accept this
     ],
 )
 def test_split_pair_invalid_raises(symbol):

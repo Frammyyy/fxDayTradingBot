@@ -6,6 +6,11 @@ other formats; convert only at the edge where you call them.
 
 from __future__ import annotations
 
+import re
+
+# Two 3-letter ISO currency codes joined by one underscore, e.g. "EUR_USD".
+_PAIR_RE = re.compile(r"([A-Za-z]{3})_([A-Za-z]{3})")
+
 
 def split_pair(symbol: str) -> tuple[str, str]:
     """Split an OANDA-style pair name into (base, quote) currency codes.
@@ -20,8 +25,15 @@ def split_pair(symbol: str) -> tuple[str, str]:
         ValueError: if ``symbol`` is not two 3-letter codes joined by one
             underscore, e.g. "EURUSD", "EUR-USD", "EUR_US", "EUR_USD_X", "".
     """
-    # TODO(you): write this. The tests in tests/test_symbols.py are the spec.
-    raise NotImplementedError("split_pair is yours to write")
+    # fullmatch, not match/search: the WHOLE string must fit the pattern.
+    # re.match("...$") would still accept a trailing newline ("EUR_USD\n").
+    m = _PAIR_RE.fullmatch(symbol)
+    if m is None:
+        raise ValueError(
+            f"Invalid pair name {symbol!r}: expected OANDA format like 'EUR_USD'"
+        )
+    base, quote = m.groups()
+    return base.upper(), quote.upper()
 
 
 def to_yfinance(symbol: str) -> str:
