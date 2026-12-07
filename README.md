@@ -26,7 +26,7 @@ if a variable is missing, and only accepts the `practice` environment.
 
 * One shared config (`settings.py`) and strategy code path used by both live and backtest.
 * Supports live and backtest environments.
-* Dynamic stop-loss and take-profit system with real-time trailing logic.
+* Fixed stop-loss on every trade; per-pair choice of fixed take-profit or a trailing take-profit ladder.
 
 ### 📈 Strategy Engine
 
@@ -40,7 +40,9 @@ if a variable is missing, and only accepts the `practice` environment.
 
 ###  Risk Management
 
-* Dynamic trailing SL/TP based on volatility or momentum.
+* Trailing take-profit ladder (`trail_tp_enabled` per pair): reaching `tp_pct` locks it as the new
+  stop instead of exiting, and each further `trail_tp_step` of profit moves the stop up again.
+  The stop never moves down. Checked on 5-minute closes (broker-side stops are planned).
 * Trade logging and backtest analytics.
 * Symbol-specific configurations (EUR/USD, GBP/USD, USD/CAD, etc.).
 
