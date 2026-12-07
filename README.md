@@ -53,7 +53,9 @@ if a variable is missing, and only accepts the `practice` environment.
   stop instead of exiting, and each further `trail_tp_step` of profit moves the stop up again.
   The stop never moves down. Checked on 5-minute closes (broker-side stops are planned).
 * Trade logging and backtest analytics.
-* Symbol-specific configurations (EUR/USD, GBP/USD, USD/CAD, etc.).
+* Per-pair settings in `settings.py`, all starting from one `DEFAULT_STRATEGY`. Each pair has an
+  `enabled` switch: off means no new trades, while an already-open position is still managed until
+  it exits. Candles are cached for every listed pair; only enabled pairs are traded and backtested.
 
 ###  How a bar is processed
 

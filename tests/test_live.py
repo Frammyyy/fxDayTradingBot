@@ -127,3 +127,48 @@ def test_log_trade_appends_with_single_header(tmp_path, monkeypatch):
     live.log_trade("EXIT", SYMBOL, -1000, 1.2, "b")
     df = pd.read_csv(tmp_path / live.TRADE_LOG_FILE)
     assert list(df["trade_type"]) == ["ENTRY", "EXIT"]
+
+
+# --- enabled switch -----------------------------------------------------------
+
+class CountingBroker(FakeBroker):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.position_calls = 0
+
+    def get_position(self, symbol):
+        self.position_calls += 1
+        return super().get_position(symbol)
+
+
+def test_enabled_pair_is_always_processed_without_extra_api_call():
+    broker = CountingBroker()
+    assert live.should_process(SYMBOL, {**CFG, "enabled": True}, broker, {}) is True
+    assert broker.position_calls == 0
+
+
+def test_disabled_flat_pair_is_skipped_and_local_state_cleared():
+    positions = {SYMBOL: new_position("long", 1.0, CFG)}  # stale local copy
+    assert live.should_process(SYMBOL, {**CFG, "enabled": False}, FakeBroker(units=0), positions) is False
+    assert positions[SYMBOL] is None
+
+
+def test_disabled_pair_with_open_position_is_still_processed():
+    broker = FakeBroker(units=1000, avg_price=1.0)
+    assert live.should_process(SYMBOL, {**CFG, "enabled": False}, broker, {}) is True
+
+
+def test_disabled_pair_exits_open_position_then_stays_flat(signal):
+    signal["entry"] = "BUY"  # strategy keeps saying BUY: must be ignored
+    cfg = {**CFG, "enabled": False}
+    broker = FakeBroker(units=1000, avg_price=1.0)
+    positions = {SYMBOL: new_position("long", 1.0, cfg)}
+
+    broker.price = 0.99
+    live.handle_symbol(SYMBOL, cfg, bars(0.99), broker, positions, TradeRecorder())
+    assert broker.orders == [(SYMBOL, -1000)]  # stop-loss closed it
+
+    broker.price = 1.0
+    decision = live.handle_symbol(SYMBOL, cfg, bars(1.0), broker, positions, TradeRecorder())
+    assert decision.action == "HOLD"
+    assert broker.orders == [(SYMBOL, -1000)]  # no new entry afterwards

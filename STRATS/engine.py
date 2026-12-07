@@ -76,10 +76,18 @@ def on_bar(
         position: The open position, or None if flat. Its ladder state is
             updated in place.
 
+    A pair with ``enabled`` False gets no new entries, but an open position
+    on it is still managed by the exit rules. Missing ``enabled`` counts as
+    True.
+
     Returns:
         BUY / SELL (open long / short), EXIT (close the position) or HOLD.
     """
     if position is None:
+        # A disabled pair opens no new trades. (An already-open position on
+        # it falls through below and is still managed until it exits.)
+        if not config.get("enabled", True):
+            return Decision("HOLD", "Pair disabled")
         signal = strat.generate_entry_signal(df, index, symbol)
         if signal == "BUY":
             return Decision("BUY", "Long Entry Signal")
