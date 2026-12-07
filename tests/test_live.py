@@ -30,8 +30,8 @@ def bars(close):
 def signal(monkeypatch):
     """Set the entry signal; exit signal is always neutral."""
     state = {"entry": "HOLD"}
-    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s: state["entry"])
-    monkeypatch.setattr(strat, "generate_exit_signal", lambda df, i, side, s: (False, ""))
+    monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: state["entry"])
+    monkeypatch.setattr(strat, "generate_exit_signal", lambda df, i, side, s, config=None: (False, ""))
     return state
 
 

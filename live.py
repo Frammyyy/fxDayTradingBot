@@ -263,7 +263,7 @@ def main_trade_loop(broker: OandaBroker | None = None) -> None:
             if bars.empty:
                 logger.warning("[%s] no candles received", symbol)
                 continue
-            bars = strat.calculate_indicators(bars, symbol)
+            bars = strat.calculate_indicators(bars, symbol, cfg)
             handle_symbol(symbol, cfg, bars, broker, positions)
 
         logger.info("Sleeping %ss.", LOOP_SECONDS)

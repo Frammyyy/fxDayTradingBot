@@ -86,9 +86,32 @@ trading-bot/
 ├── trading_hours.py       # Shared trading-window rule for live and backtest
 ├── .env.example           # Template for your local .env
 ├── requirements.txt
+├── research/              # Parameter sweep: sweep_space.py (ranges, scoring), search, metrics
 ├── tests/                 # pytest suite
 └── README.md              # Project documentation
 ```
+
+---
+
+## Parameter sweep (research)
+
+```bash
+python -m research.sweep                 # every enabled pair, on cached candles
+python -m research.sweep --pair GBP_USD  # one pair (works even if disabled)
+```
+
+Searches strategy settings and then tries to disprove the result:
+
+1. **Split** the candles: search on the first 70%, check on the last 30% (never seen by the search).
+2. **Quarter search** from your current settings over the ranges in `research/sweep_space.py`:
+   split each range into 4 quarters, evaluate each, continue in the best one. Every evaluation is saved.
+3. **Score** = net profit − $0.10 per trade − 10% of winning trades. Results with fewer than 30
+   in-sample trades can't win.
+4. **Checks:** out-of-sample comparison against your current settings, a neighbor (plateau) check,
+   a random-entry baseline with the same exits, and a warning when the winner sits at a range edge.
+
+Output: `sweep_results/<time>_<PAIR>/` (git-ignored) with `summary.md` and CSVs of every run.
+On ~12 weeks of data, a winner is a hypothesis to test further, not a reason to change live settings.
 
 ---
 

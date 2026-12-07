@@ -26,7 +26,7 @@ def buy_on_first_bar(monkeypatch):
     so the test isolates the stop-loss / take-profit maths."""
     calls = {"n": 0}
 
-    def fake_entry(df, index, symbol):
+    def fake_entry(df, index, symbol, config=None):
         calls["n"] += 1
         return "BUY" if calls["n"] == 1 else "HOLD"
 
