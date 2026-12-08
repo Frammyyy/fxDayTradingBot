@@ -35,7 +35,7 @@ DEFAULT_STRATEGY: dict[str, Any] = {
     # -- Order sizing / risk --
     "position_size": 1000,  # units per trade
     "sl_pct": 0.01,  # stop-loss as a fraction of entry (1%)
-    "tp_pct": 0.02,  # take-profit as a fraction of entry (2%)
+    "tp_pct": 0.02,  # FIXED take-profit, used when the ladder is off (2%)
     # -- Backtest trading costs (live pays the real ones) --
     # Placeholders until measured from real OANDA fills. Charged on entry AND
     # exit: each fill is half the spread plus the slippage worse than the
@@ -46,12 +46,13 @@ DEFAULT_STRATEGY: dict[str, Any] = {
     "lookback": 100,  # number of candles to pull
     "granularity": "M5",  # candle size, e.g. M1, M5, M15, H1
     # -- Trailing take-profit ladder (dynamic_tp_sl.py) --
-    # On: tp_pct becomes the first rung instead of a fixed exit. Reaching a
-    #     rung locks it as the new stop; the next rung is trail_tp_step higher.
-    # Off: fixed tp_pct exit. The stop-loss (sl_pct) applies either way.
+    # On:  no fixed take-profit. Reaching trail_tp_start locks it as the new
+    #      stop; each further trail_tp_step of profit moves the stop up again.
+    # Off: fixed take-profit at tp_pct. The stop-loss (sl_pct) applies either way.
     # Intended for lower-volatility pairs (hypothesis: verify in backtest).
     "trail_tp_enabled": False,
-    "trail_tp_step": 0.005,  # distance between rungs (0.5%)
+    "trail_tp_start": 0.002,  # first rung (0.2%), used only when the ladder is on
+    "trail_tp_step": 0.001,  # distance between rungs (0.1%)
     "trail_tp_decay": 1.0,  # step multiplier per rung; < 1 caps total profit
 }
 
