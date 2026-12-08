@@ -37,13 +37,17 @@ import pandas as pd
 import backtest
 from market_data import load_candles
 from research import sweep_space as space_cfg
-from research.metrics import Metrics, compute_metrics
+from research.metrics import EXIT_TYPES, Metrics, compute_metrics, exit_breakdown, trade_rows
 from research.search import QuarterSearch, clamp, neighbor_check
 from settings import PAIR_CONFIG, enabled_pairs
 
 logger = logging.getLogger(__name__)
 
 RESULTS_DIR = Path("sweep_results")
+
+# Every parameter set runs in both variants: (name, trail_tp_enabled).
+VARIANTS: tuple[tuple[str, bool], ...] = (("fixed", False), ("ladder", True))
+RANK_CHOICES = ("fixed", "ladder", "best")
 
 
 @dataclass
@@ -62,6 +66,11 @@ class SweepConfig:
     neighbor_steps: tuple[int, ...]
     spike_ratio: float
     random_runs: int
+    rank_by: str = "best"
+
+    def __post_init__(self) -> None:
+        if self.rank_by not in RANK_CHOICES:
+            raise ValueError(f"rank_by must be one of {RANK_CHOICES}, got {self.rank_by!r}")
 
     @classmethod
     def from_module(cls, **overrides: Any) -> SweepConfig:
@@ -78,6 +87,7 @@ class SweepConfig:
             neighbor_steps=space_cfg.NEIGHBOR_STEPS,
             spike_ratio=space_cfg.SPIKE_RATIO,
             random_runs=space_cfg.RANDOM_BASELINE_RUNS,
+            rank_by=getattr(space_cfg, "RANK_BY", "best"),
         )
         values.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**values)
@@ -120,21 +130,31 @@ class PairSweep:
 
     # -- running backtests ----------------------------------------------------
 
+    def config_for(self, params: dict[str, int], ladder: bool) -> dict[str, Any]:
+        """The pair's settings with candidate params and the ladder forced on/off."""
+        return {**self.base, **params, "trail_tp_enabled": ladder}
+
     def _metrics(self, result) -> Metrics:
         return compute_metrics(result, backtest.INITIAL_BALANCE,
                                self.cfg.per_trade_penalty, self.cfg.win_fee_rate)
 
-    def run_in_sample(self, params: dict[str, int]) -> Metrics:
-        result = backtest.run_backtest({self.symbol: self.in_sample},
-                                       configs={self.symbol: {**self.base, **params}})
-        return self._metrics(result)
+    def backtest_in_sample(self, params: dict[str, int], ladder: bool = False):
+        return backtest.run_backtest({self.symbol: self.in_sample},
+                                     configs={self.symbol: self.config_for(params, ladder)})
 
-    def run_out_of_sample(self, params: dict[str, int], entry_signal_fn=None) -> Metrics:
-        result = backtest.run_backtest({self.symbol: self.candles},
-                                       configs={self.symbol: {**self.base, **params}},
-                                       start_trading_at=self.split,
-                                       entry_signal_fn=entry_signal_fn)
-        return self._metrics(result)
+    def backtest_out_of_sample(self, params: dict[str, int], ladder: bool = False,
+                               entry_signal_fn=None):
+        return backtest.run_backtest({self.symbol: self.candles},
+                                     configs={self.symbol: self.config_for(params, ladder)},
+                                     start_trading_at=self.split,
+                                     entry_signal_fn=entry_signal_fn)
+
+    def run_in_sample(self, params: dict[str, int], ladder: bool = False) -> Metrics:
+        return self._metrics(self.backtest_in_sample(params, ladder))
+
+    def run_out_of_sample(self, params: dict[str, int], entry_signal_fn=None,
+                          ladder: bool = False) -> Metrics:
+        return self._metrics(self.backtest_out_of_sample(params, ladder, entry_signal_fn))
 
     def _full_constraints(self):
         """Check rules against the pair's FULL settings plus the candidate.
@@ -147,8 +167,27 @@ class PairSweep:
         return [(name, bind(rule)) for name, rule in self.cfg.constraints]
 
     def _evaluate(self, params: dict[str, int]):
-        m = self.run_in_sample(params)
-        return m.score, m.n_trades, m.as_dict()
+        """Backtest both variants in-sample; rank by cfg.rank_by.
+
+        Returns (score, n_trades, extra) where extra holds every number for
+        both variants with "fixed_" / "ladder_" prefixes, plus which variant
+        the score came from.
+        """
+        extra: dict[str, Any] = {}
+        scores: dict[str, tuple[float, int]] = {}
+        for name, ladder in VARIANTS:
+            result = self.backtest_in_sample(params, ladder)
+            m = self._metrics(result)
+            scores[name] = (m.score, m.n_trades)
+            extra.update({f"{name}_{k}": v for k, v in m.as_dict().items()})
+            extra.update({f"{name}_{k}": v for k, v in exit_breakdown(result).items()})
+        if self.cfg.rank_by == "best":
+            ranked = max(scores, key=lambda n: scores[n][0])
+        else:
+            ranked = self.cfg.rank_by
+        extra["ranked_variant"] = ranked
+        score, n_trades = scores[ranked]
+        return score, n_trades, extra
 
     # -- the steps ------------------------------------------------------------
 
@@ -160,7 +199,7 @@ class PairSweep:
 
         search = QuarterSearch(cfg.space, self._evaluate, cfg.min_trades,
                                self._full_constraints(), cfg.max_cycles)
-        default_in = self.run_in_sample(self.default_params)
+        d_score, d_trades, d_extra = self._evaluate(self.default_params)
         start = {k: clamp(v, *cfg.space[k]) for k, v in self.default_params.items()}
         search.run(start)
 
@@ -168,42 +207,69 @@ class PairSweep:
         neighbors = neighbor_check(search, top[0].param_dict(), cfg.neighbor_steps,
                                    cfg.spike_ratio) if top else None
 
-        oos_rows = [self._oos_row("your settings", self.default_params, default_in)]
+        # Your settings are judged in the SAME variant as the winner, so the
+        # headline comparison is like for like. Both variants are recorded anyway.
+        winner_variant = top[0].extra["ranked_variant"] if top else d_extra["ranked_variant"]
+        trades: list[dict[str, Any]] = []
+        default_score = d_extra[f"{winner_variant}_score"]
+        default_trades = d_extra[f"{winner_variant}_n_trades"]
+        oos_rows = [self._oos_row("your settings", self.default_params, winner_variant,
+                                  default_score, default_trades, trades)]
         for rank, ev in enumerate(top, start=1):
             oos_rows.append(self._oos_row(f"in-sample #{rank}", ev.param_dict(),
-                                          Metrics(**ev.extra)))
+                                          ev.extra["ranked_variant"], ev.score, ev.n_trades,
+                                          trades))
 
         # Random entries trade about as often as the winner, so the comparison
         # isn't skewed by trade costs (more trades = more costs).
-        reference_trades = top[0].n_trades if top else default_in.n_trades
-        baseline = self._random_baseline(reference_trades)
+        reference_trades = top[0].n_trades if top else default_trades
+        baseline = self._random_baseline(reference_trades, ladder=winner_variant == "ladder")
         return {
             "search": search, "top": top, "neighbors": neighbors,
-            "default_in": default_in, "oos": pd.DataFrame(oos_rows), "baseline": baseline,
+            "default_in": self.run_in_sample(self.default_params, ladder=winner_variant == "ladder"),
+            "winner_variant": winner_variant,
+            "oos": pd.DataFrame(oos_rows), "baseline": baseline,
+            "trades": pd.DataFrame(trades),
         }
 
-    def _oos_row(self, label: str, params: dict[str, int], in_sample: Metrics) -> dict[str, Any]:
-        out = self.run_out_of_sample(params)
-        return {
-            "label": label, **params,
-            "in_score": in_sample.score, "in_trades": in_sample.n_trades,
-            "oos_score": out.score, "oos_trades": out.n_trades,
-            "oos_net_profit": out.net_profit, "oos_win_rate": out.win_rate,
-            "oos_profit_factor": out.profit_factor, "oos_expectancy": out.expectancy,
-            "oos_max_drawdown": out.max_drawdown,
-        }
+    def _oos_row(self, label: str, params: dict[str, int], headline: str,
+                 in_score: float, in_trades: int, trades: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run both variants out-of-sample; collect a summary row and every trade.
+
+        The oos_* columns are the ``headline`` variant (the one the search
+        ranked by); fixed_* and ladder_* columns hold both, side by side.
+        """
+        row: dict[str, Any] = {"label": label, **params, "variant": headline,
+                               "in_score": in_score, "in_trades": in_trades}
+        for name, ladder in VARIANTS:
+            result = self.backtest_out_of_sample(params, ladder)
+            m = self._metrics(result)
+            if name == headline:
+                row.update({
+                    "oos_score": m.score, "oos_trades": m.n_trades,
+                    "oos_net_profit": m.net_profit, "oos_win_rate": m.win_rate,
+                    "oos_profit_factor": m.profit_factor, "oos_expectancy": m.expectancy,
+                    "oos_max_drawdown": m.max_drawdown,
+                })
+            row.update({f"{name}_score": m.score, f"{name}_trades": m.n_trades,
+                        f"{name}_net_profit": m.net_profit})
+            row.update({f"{name}_{k}": v for k, v in exit_breakdown(result).items()})
+            for t in trade_rows(result):
+                trades.append({"label": label, "variant": name, **params, **t})
+        return row
 
     def entry_probability(self, target_trades: int) -> float:
         """Per-candle entry chance giving about ``target_trades`` entries in-sample."""
         n_bars = max(len(self.in_sample), 1)
         return min(max(target_trades, 1) / n_bars, 0.5)
 
-    def _random_baseline(self, target_trades: int) -> pd.DataFrame:
-        """Random entries, same exits, default settings, out-of-sample data."""
+    def _random_baseline(self, target_trades: int, ladder: bool = False) -> pd.DataFrame:
+        """Random entries, same exits (incl. the winner's variant), out-of-sample data."""
         probability = self.entry_probability(target_trades)
         rows = []
         for seed in range(self.cfg.random_runs):
-            m = self.run_out_of_sample(self.default_params, random_entry_fn(probability, seed))
+            m = self.run_out_of_sample(self.default_params, random_entry_fn(probability, seed),
+                                       ladder=ladder)
             rows.append({"seed": seed, "oos_score": m.score, "oos_trades": m.n_trades,
                          "oos_net_profit": m.net_profit})
         return pd.DataFrame(rows)
@@ -301,11 +367,55 @@ def verdict_lines(oos: pd.DataFrame, baseline: pd.DataFrame, neighbors, cfg: Swe
     return lines
 
 
+HEADLINE_COLUMNS = ["label", "variant", "in_score", "in_trades", "oos_score", "oos_trades",
+                    "oos_net_profit", "oos_win_rate", "oos_profit_factor", "oos_max_drawdown"]
+
+
+def ladder_vs_fixed_table(oos: pd.DataFrame) -> pd.DataFrame:
+    """Out-of-sample net profit, trades and exit counts per variant, per row."""
+    def exits(row, name):
+        return " / ".join(str(int(row[f"{name}_{key}_n"])) for key in EXIT_TYPES)
+
+    return pd.DataFrame({
+        "label": oos["label"],
+        "fixed net": oos["fixed_net_profit"],
+        "fixed trades": oos["fixed_trades"],
+        "fixed exits": [exits(r, "fixed") for _, r in oos.iterrows()],
+        "ladder net": oos["ladder_net_profit"],
+        "ladder trades": oos["ladder_trades"],
+        "ladder exits": [exits(r, "ladder") for _, r in oos.iterrows()],
+    })
+
+
+def ladder_lines(sweep: PairSweep, out: dict[str, Any]) -> list[str]:
+    """Facts about the ladder runs, including a warning if it never fired."""
+    base = sweep.base
+    lines = [f"- Ladder settings used: first rung at tp_pct = {base['tp_pct']:.2%}, "
+             f"step {base['trail_tp_step']:.2%}, decay {base['trail_tp_decay']} "
+             "(from settings.py). Every parameter set ran with the fixed take-profit "
+             f"and with the ladder; the search ranked by: {sweep.cfg.rank_by}."]
+    in_sample_ladder = sum(int(e.extra.get("ladder_ladder_n", 0))
+                           for e in out["search"].cache.values())
+    oos_ladder = int(out["oos"]["ladder_ladder_n"].sum()) if len(out["oos"]) else 0
+    if in_sample_ladder == 0 and oos_ladder == 0:
+        lines.append(f"- **The ladder never triggered in any run.** No trade reached the first "
+                     f"rung (+{base['tp_pct']:.2%}) before another exit closed it, so the ladder "
+                     "results only differ from fixed by the missing take-profit. To test the "
+                     "ladder, lower `tp_pct` in settings.py.")
+    for name in ("stop_loss", "take_profit"):
+        fixed_total = int(out["oos"][f"fixed_{name}_n"].sum()) if len(out["oos"]) else 0
+        if fixed_total == 0:
+            lines.append(f"- {EXIT_TYPES[name]} never triggered out-of-sample in the fixed "
+                         "take-profit runs.")
+    return lines
+
+
 def write_report(symbol: str, sweep: PairSweep, out: dict[str, Any], folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     search: QuarterSearch = out["search"]
     pd.DataFrame(search.log).to_csv(folder / "evaluations.csv", index=False)
     out["oos"].to_csv(folder / "out_of_sample.csv", index=False)
+    out["trades"].to_csv(folder / "out_of_sample_trades.csv", index=False)
     out["baseline"].to_csv(folder / "random_baseline.csv", index=False)
 
     cfg = sweep.cfg
@@ -326,9 +436,24 @@ def write_report(symbol: str, sweep: PairSweep, out: dict[str, Any], folder: Pat
                        len(search.cache), bool(out["top"])),
         "",
         "## Your settings vs the top in-sample results",
-        _table(out["oos"]),
+        _table(out["oos"][[c for c in HEADLINE_COLUMNS[:1] + list(cfg.space) + HEADLINE_COLUMNS[1:]
+                           if c in out["oos"].columns]]),
         "",
-        "All evaluations (including skipped and ineligible ones): `evaluations.csv`.",
+        "`variant` = which version the row's headline numbers use (fixed take-profit or ladder).",
+        "",
+        "## Fixed take-profit vs ladder (out-of-sample)",
+        *ladder_lines(sweep, out),
+        "",
+        _table(ladder_vs_fixed_table(out["oos"])),
+        "",
+        "Exits are counted as: " + " / ".join(EXIT_TYPES.values()) + ". Net profit is in USD after "
+        "simulated costs.",
+        "",
+        "## Files",
+        "- `evaluations.csv`: every parameter set tried, with both variants' results and exit types",
+        "- `out_of_sample_trades.csv`: every out-of-sample trade, for both variants: entry, exit, "
+        "profit, exit type",
+        "- `out_of_sample.csv`, `random_baseline.csv`",
         "",
         "_Research on a short history. A winner is a hypothesis to test further "
         "(walk-forward, paper trading), not a reason to change live settings._",
