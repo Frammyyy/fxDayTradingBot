@@ -254,7 +254,7 @@ def test_random_baseline_trades_about_as_often_as_the_winner(monkeypatch):
     sw = PairSweep(SYMBOL, walk(), small_cfg())
     seen = []
     real = sw._random_baseline
-    monkeypatch.setattr(sw, "_random_baseline", lambda n: seen.append(n) or real(n))
+    monkeypatch.setattr(sw, "_random_baseline", lambda n, **kw: seen.append(n) or real(n, **kw))
     out = sw.run()
     assert out["top"], "scenario should have an eligible winner"
     assert seen == [out["top"][0].n_trades]
@@ -266,3 +266,84 @@ def test_summary_states_the_cost_assumptions(tmp_path):
     sw = PairSweep(SYMBOL, walk(), small_cfg())
     path = sweep.write_report(SYMBOL, sw, sw.run(), tmp_path)
     assert "pips spread" in path.read_text(encoding="utf-8")
+
+
+# --- fixed take-profit vs ladder ------------------------------------------------------
+
+@pytest.fixture
+def reachable_ladder(monkeypatch):
+    """A first rung low enough that this random walk reaches it."""
+    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.002)
+    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "trail_tp_step", 0.001)
+
+
+def test_config_forces_the_variant_regardless_of_settings(monkeypatch):
+    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "trail_tp_enabled", True)
+    sw = PairSweep(SYMBOL, walk(), small_cfg())
+    assert sw.config_for({}, ladder=False)["trail_tp_enabled"] is False
+    assert sw.config_for({}, ladder=True)["trail_tp_enabled"] is True
+
+
+def test_every_evaluation_records_both_variants(reachable_ladder):
+    out = PairSweep(SYMBOL, walk(), small_cfg()).run()
+    log = pd.DataFrame(out["search"].log)
+    done = log[log["status"] == "evaluated"]
+    for col in ("fixed_score", "ladder_score", "fixed_n_trades", "ladder_n_trades",
+                "fixed_take_profit_n", "ladder_ladder_n", "ranked_variant"):
+        assert done[col].notna().all(), col
+    # The ladder replaces the fixed take-profit: it never has take-profit exits.
+    assert (done["ladder_take_profit_n"] == 0).all()
+    assert done["ladder_ladder_n"].sum() > 0
+
+
+@pytest.mark.parametrize("rank_by", ["fixed", "ladder", "best"])
+def test_rank_by_chooses_the_score(reachable_ladder, rank_by):
+    sw = PairSweep(SYMBOL, walk(), small_cfg(rank_by=rank_by))
+    score, n_trades, extra = sw._evaluate(sw.default_params)
+    expected = (max(("fixed", "ladder"), key=lambda v: extra[f"{v}_score"])
+                if rank_by == "best" else rank_by)
+    assert extra["ranked_variant"] == expected
+    assert score == extra[f"{expected}_score"]
+    assert n_trades == extra[f"{expected}_n_trades"]
+
+
+def test_rank_by_rejects_unknown_value():
+    with pytest.raises(ValueError):
+        small_cfg(rank_by="ladderr")
+
+
+def test_out_of_sample_trades_add_up_to_each_rows_net_profit(reachable_ladder, tmp_path):
+    sw = PairSweep(SYMBOL, walk(), small_cfg())
+    out = sw.run()
+    trades, oos = out["trades"], out["oos"]
+    assert set(trades["variant"]) == {"fixed", "ladder"}
+    for _, row in oos.iterrows():
+        for variant in ("fixed", "ladder"):
+            mine = trades[(trades["label"] == row["label"]) & (trades["variant"] == variant)]
+            assert len(mine) == row[f"{variant}_trades"]
+            assert mine["profit"].sum() == pytest.approx(row[f"{variant}_net_profit"])
+    sweep.write_report(SYMBOL, sw, out, tmp_path)
+    saved = pd.read_csv(tmp_path / "out_of_sample_trades.csv")
+    assert {"entry_time", "exit_time", "profit", "exit_type", "variant"} <= set(saved.columns)
+
+
+def test_your_settings_are_judged_in_the_winners_variant(reachable_ladder):
+    out = PairSweep(SYMBOL, walk(), small_cfg()).run()
+    oos = out["oos"]
+    assert oos.iloc[0]["variant"] == out["winner_variant"] == oos.iloc[1]["variant"]
+    v = out["winner_variant"]
+    assert oos.iloc[0]["oos_score"] == oos.iloc[0][f"{v}_score"]
+
+
+def test_report_warns_when_the_ladder_never_triggers(monkeypatch, tmp_path):
+    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.5)  # 50%: never reached
+    sw = PairSweep(SYMBOL, walk(), small_cfg())
+    text_ = sweep.write_report(SYMBOL, sw, sw.run(), tmp_path).read_text(encoding="utf-8")
+    assert "The ladder never triggered in any run" in text_
+    assert "## Fixed take-profit vs ladder" in text_
+
+
+def test_report_has_no_never_triggered_warning_when_it_did(reachable_ladder, tmp_path):
+    sw = PairSweep(SYMBOL, walk(), small_cfg())
+    text_ = sweep.write_report(SYMBOL, sw, sw.run(), tmp_path).read_text(encoding="utf-8")
+    assert "never triggered in any run" not in text_

@@ -110,6 +110,7 @@ class QuarterSearch:
         self.log.append({
             **context, **params, "score": ev.score, "n_trades": ev.n_trades,
             "eligible": ev.eligible, "status": "cached" if cached else "evaluated",
+            **{k: v for k, v in ev.extra.items() if isinstance(v, (int, float, str, bool))},
         })
         return ev
 

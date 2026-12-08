@@ -83,3 +83,80 @@ def compute_metrics(
         max_drawdown_pct=max_dd_pct,
         open_positions=len(result.open_positions),
     )
+
+
+# --- exit types and per-trade rows -------------------------------------------------
+
+# Short keys used in column names, and the label shown in reports.
+EXIT_TYPES: dict[str, str] = {
+    "signal": "Signal exit",
+    "stop_loss": "Stop Loss",
+    "take_profit": "Take Profit",
+    "ladder": "Ladder",
+}
+
+
+def exit_type(reason: str) -> str:
+    """Classify an exit reason from the engine into one of EXIT_TYPES' keys.
+
+    "Trailing TP hit (locked 2.50%)" -> "ladder"; "Stop Loss" -> "stop_loss";
+    "Take Profit" -> "take_profit"; anything else is the strategy's own exit
+    signal (currently "RSI Reversal").
+    """
+    if reason.startswith("Trailing TP"):
+        return "ladder"
+    if reason == "Stop Loss":
+        return "stop_loss"
+    if reason == "Take Profit":
+        return "take_profit"
+    return "signal"
+
+
+def exit_breakdown(result: BacktestResult) -> dict[str, float]:
+    """Count and P&L of closed trades per exit type.
+
+    Returns flat keys, e.g. {"signal_n": 12, "signal_pnl": -3.1, "ladder_n": 0, ...}.
+    Every type is always present, so a zero means "never happened".
+    """
+    out: dict[str, float] = {}
+    for key in EXIT_TYPES:
+        out[f"{key}_n"] = 0
+        out[f"{key}_pnl"] = 0.0
+    for t in result.trades:
+        if "Profit" in t:
+            key = exit_type(t["Reason"])
+            out[f"{key}_n"] += 1
+            out[f"{key}_pnl"] += float(t["Profit"])
+    return out
+
+
+def trade_rows(result: BacktestResult) -> list[dict]:
+    """One row per closed trade: entry and exit side by side.
+
+    Pairs each pair's exits with its preceding entry (a pair holds at most
+    one position at a time). Entries still open at the end are not included.
+    """
+    open_entries: dict[str, dict] = {}
+    rows = []
+    for t in result.trades:
+        symbol = t["Symbol"]
+        if "Profit" not in t:
+            open_entries[symbol] = t
+            continue
+        entry = open_entries.pop(symbol, None)
+        if entry is None:  # cannot happen in a backtest; skip defensively
+            continue
+        rows.append({
+            "symbol": symbol,
+            "side": "long" if entry["Type"] == "Buy" else "short",
+            "entry_time": entry["Date"],
+            "exit_time": t["Date"],
+            "entry_price": entry["Price"],
+            "exit_price": t["Price"],
+            "entry_fill": entry.get("Fill", entry["Price"]),
+            "exit_fill": t.get("Fill", t["Price"]),
+            "profit": float(t["Profit"]),
+            "exit_type": EXIT_TYPES[exit_type(t["Reason"])],
+            "reason": t["Reason"],
+        })
+    return rows

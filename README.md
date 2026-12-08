@@ -114,6 +114,10 @@ Searches strategy settings and then tries to disprove the result:
    in-sample trades can't win.
 4. **Checks:** out-of-sample comparison against your current settings, a neighbor (plateau) check,
    a random-entry baseline with the same exits, and a warning when the winner sits at a range edge.
+5. **Fixed take-profit vs ladder:** every parameter set runs twice, with the fixed take-profit and with
+   the trailing take-profit ladder (ladder values from `settings.py`). Both are recorded with their
+   exit types (signal / stop-loss / take-profit / ladder); `RANK_BY` in `sweep_space.py` picks which
+   one the search ranks by. `out_of_sample_trades.csv` lists every out-of-sample trade for both.
 
 Output: `sweep_results/<time>_<PAIR>/` (git-ignored) with `summary.md` and CSVs of every run.
 On ~12 weeks of data, a winner is a hypothesis to test further, not a reason to change live settings.

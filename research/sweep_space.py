@@ -31,6 +31,18 @@ CONSTRAINTS: list[tuple[str, Callable[[dict[str, Any]], bool]]] = [
 PER_TRADE_PENALTY = 0.10   # USD per closed trade (~1 pip at 1,000 units EUR/USD)
 WIN_FEE_RATE = 0.10        # share of each WINNING trade's profit; never applied to losses
 
+# --- Fixed take-profit vs ladder ----------------------------------------------
+# Every parameter set is backtested twice: with the fixed take-profit and with
+# the trailing take-profit ladder (tp_pct, trail_tp_step and trail_tp_decay come
+# from settings.py). Both results are always recorded. RANK_BY decides which
+# one the SEARCH uses to pick a direction:
+#   "fixed"  - rank by the fixed take-profit result
+#   "ladder" - rank by the ladder result
+#   "best"   - rank by whichever of the two scored higher
+# "best" gives every parameter set two chances, which adds a little to the
+# luck in the in-sample winner; the out-of-sample check still judges it.
+RANK_BY = "best"
+
 # --- Guardrails against fooling ourselves -----------------------------------
 IN_SAMPLE_FRACTION = 0.70  # search on the first 70% of candles, check on the last 30%
 MIN_TRADES = 30            # in-sample trades needed for a result to be eligible to win
