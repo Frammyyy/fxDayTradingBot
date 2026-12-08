@@ -51,6 +51,49 @@ class Broker(Protocol):
 TradeLogger = Callable[[str, str, int, float, str], None]
 
 
+class BrokerError(RuntimeError):
+    """Broker data could not be fetched or understood.
+
+    Never treat this as "no position": acting on an unknown position can open
+    a duplicate trade or abandon an open one. The pair is skipped this loop.
+    """
+
+
+def parse_position(response: dict[str, Any]) -> tuple[float, float]:
+    """(net units, average price) from an OANDA PositionDetails response.
+
+    OANDA reports a position as two sides, ``long`` and ``short``, each with
+    ``units`` (short units are negative) and ``averagePrice``. There is no
+    "net" field. Net units = long + short.
+
+    Raises:
+        BrokerError: if the response doesn't have that shape, or a side has
+            units but no average price.
+    """
+    try:
+        pos = response["position"]
+        long_side, short_side = pos.get("long") or {}, pos.get("short") or {}
+        long_units = float(long_side.get("units", 0) or 0)
+        short_units = float(short_side.get("units", 0) or 0)
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        raise BrokerError(f"unexpected position response: {e!r}") from e
+
+    if long_units and short_units:
+        logger.warning("Both a long (%s) and a short (%s) side are open; using the net",
+                       long_units, short_units)
+    net = long_units + short_units
+    if net == 0:
+        return 0.0, 0.0
+    side = long_side if net > 0 else short_side
+    try:
+        avg = float(side.get("averagePrice") or 0)
+    except (TypeError, ValueError) as e:
+        raise BrokerError(f"bad averagePrice: {side.get('averagePrice')!r}") from e
+    if avg <= 0:
+        raise BrokerError(f"position has {net} units but no average price")
+    return net, avg
+
+
 class OandaBroker:
     """OANDA v20 REST implementation of Broker, plus candle and balance calls."""
 
@@ -89,16 +132,19 @@ class OandaBroker:
     def get_position(self, symbol: str) -> tuple[float, float]:
         import oandapyV20.endpoints.positions as positions
 
+        from oandapyV20.exceptions import V20Error
+
         r = positions.PositionDetails(accountID=self.account_id, instrument=symbol)
         try:
             self.client.request(r)
-        except Exception:
-            # TODO(error handling PR): an API failure is reported as "flat",
-            # which can cause a duplicate entry. Kept as-is in this refactor.
-            logger.exception("[%s] could not fetch position; treating as flat", symbol)
-            return 0.0, 0.0
-        net = r.response["position"]["net"]
-        return float(net["units"]), float(net.get("averagePrice", 0) or 0)
+        except V20Error as e:
+            if getattr(e, "code", None) == 404:
+                # OANDA's way of saying there is no position for this pair.
+                return 0.0, 0.0
+            raise BrokerError(f"[{symbol}] position request failed ({e.code}): {e.msg}") from e
+        except Exception as e:
+            raise BrokerError(f"[{symbol}] position request failed: {e!r}") from e
+        return parse_position(r.response)
 
     def submit_order(self, symbol: str, units: int) -> None:
         import oandapyV20.endpoints.orders as orders
@@ -236,6 +282,34 @@ def should_process(
     return True
 
 
+def process_pair(
+    symbol: str,
+    config: dict[str, Any],
+    broker: Any,
+    positions: dict[str, Position | None],
+) -> Decision | None:
+    """One loop's work for one pair. Any error skips the pair until next loop.
+
+    Local state is left exactly as it was when something fails, so the bot
+    never acts on information it couldn't get. Returns the decision, or None
+    if the pair was skipped.
+    """
+    try:
+        if not should_process(symbol, config, broker, positions):
+            return None
+        bars = broker.get_candles(
+            symbol, config.get("lookback", DEFAULT_LOOKBACK), config.get("granularity", "M5")
+        )
+        if bars.empty:
+            logger.warning("[%s] no candles received; skipping this loop", symbol)
+            return None
+        bars = strat.calculate_indicators(bars, symbol, config)
+        return handle_symbol(symbol, config, bars, broker, positions)
+    except Exception:
+        logger.exception("[%s] skipped this loop after an error", symbol)
+        return None
+
+
 def main_trade_loop(broker: OandaBroker | None = None) -> None:
     """Run forever: every 5 minutes, process each configured pair."""
     if broker is None:
@@ -251,20 +325,7 @@ def main_trade_loop(broker: OandaBroker | None = None) -> None:
         logger.info("Account balance: $%.2f", broker.get_balance())
 
         for symbol, cfg in PAIR_CONFIG.items():
-            if not should_process(symbol, cfg, broker, positions):
-                continue
-            try:
-                bars = broker.get_candles(
-                    symbol, cfg.get("lookback", DEFAULT_LOOKBACK), cfg.get("granularity", "M5")
-                )
-            except Exception:
-                logger.exception("[%s] could not fetch candles", symbol)
-                continue
-            if bars.empty:
-                logger.warning("[%s] no candles received", symbol)
-                continue
-            bars = strat.calculate_indicators(bars, symbol, cfg)
-            handle_symbol(symbol, cfg, bars, broker, positions)
+            process_pair(symbol, cfg, broker, positions)
 
         logger.info("Sleeping %ss.", LOOP_SECONDS)
         time.sleep(LOOP_SECONDS)
