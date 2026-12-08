@@ -196,3 +196,40 @@ def test_fixed_tp_disabled_when_trailing_on(side, close):
 @pytest.mark.parametrize("side,close", [("long", 0.99), ("short", 1.01)])
 def test_stop_loss_still_applies_when_trailing_on(side, close):
     assert fixed_exit(close, ENTRY, side, {**CFG, "trail_tp_enabled": True}) == (True, "Stop Loss")
+
+
+# --- separate first rung (trail_tp_start) vs fixed take-profit (tp_pct) ---------------
+
+SPLIT = {"tp_pct": 0.02, "trail_tp_start": 0.002, "trail_tp_step": 0.001,
+         "trail_tp_decay": 1.0, "sl_pct": 0.01}
+
+
+def test_ladder_first_rung_is_trail_tp_start_not_tp_pct():
+    state = initialize_trailing_state(SPLIT)
+    assert state.next_target_pct == pytest.approx(0.002)
+    feed(state, [1.0025])  # +0.25%: past the 0.2% rung, far below the 2% fixed TP
+    assert state.locked_pct == pytest.approx(0.002)
+    assert state.next_target_pct == pytest.approx(0.003)
+
+
+def test_ladder_climbs_in_trail_tp_steps_from_its_start():
+    state = initialize_trailing_state(SPLIT)
+    feed(state, [1.0021, 1.0031, 1.0042])
+    assert state.locked_pct == pytest.approx(0.004)
+
+
+def test_fixed_take_profit_still_uses_tp_pct_when_ladder_off():
+    off = {**SPLIT, "trail_tp_enabled": False}
+    assert fixed_exit(1.0025, ENTRY, "long", off) == (False, "")      # 0.25%: not 2%
+    assert fixed_exit(1.02, ENTRY, "long", off) == (True, "Take Profit")
+
+
+def test_config_without_trail_tp_start_falls_back_to_tp_pct():
+    old = {k: v for k, v in SPLIT.items() if k != "trail_tp_start"}
+    assert initialize_trailing_state(old).next_target_pct == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("bad", [0, -0.001])
+def test_rejects_non_positive_trail_tp_start(bad):
+    with pytest.raises(ValueError, match="trail_tp_start"):
+        initialize_trailing_state({**SPLIT, "trail_tp_start": bad})

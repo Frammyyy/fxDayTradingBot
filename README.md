@@ -54,8 +54,9 @@ if a variable is missing, and only accepts the `practice` environment.
 
 ###  Risk Management
 
-* Trailing take-profit ladder (`trail_tp_enabled` per pair): reaching `tp_pct` locks it as the new
-  stop instead of exiting, and each further `trail_tp_step` of profit moves the stop up again.
+* Trailing take-profit ladder (`trail_tp_enabled` per pair): reaching `trail_tp_start` locks it as
+  the new stop instead of exiting, and each further `trail_tp_step` of profit moves the stop up again.
+  With the ladder off, the fixed take-profit is `tp_pct`.
   The stop never moves down. Checked on 5-minute closes (broker-side stops are planned).
 * Trade logging and backtest analytics.
 * Per-pair settings in `settings.py`, all starting from one `DEFAULT_STRATEGY`. Each pair has an

@@ -31,7 +31,8 @@ PINNED = {
     "ema_short": 12, "ema_long": 26,
     "position_size": 1000, "sl_pct": 0.01, "tp_pct": 0.02,
     "lookback": 100, "granularity": "M5",
-    "trail_tp_enabled": False, "trail_tp_step": 0.005, "trail_tp_decay": 1.0,
+    "trail_tp_enabled": False, "trail_tp_start": 0.02, "trail_tp_step": 0.005,
+    "trail_tp_decay": 1.0,
 }
 
 

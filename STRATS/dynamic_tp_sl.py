@@ -1,7 +1,7 @@
 """Trailing take-profit "ladder".
 
-How it works (long example, tp_pct=2%, step=0.5%):
-    1. Until profit first reaches tp_pct, the ladder does nothing; only the
+How it works (long example, trail_tp_start=0.2%, step=0.1%):
+    1. Until profit first reaches trail_tp_start, the ladder does nothing; only the
        normal stop-loss applies.
     2. A close at or above +2% locks +2%: the stop moves there and the next
        rung becomes +2.5%.
@@ -41,7 +41,7 @@ class TrailingState:
     """Per-position ladder state.
 
     Attributes:
-        next_target_pct: Profit fraction of the next rung (first = tp_pct).
+        next_target_pct: Profit fraction of the next rung (first = trail_tp_start).
         step_pct: Distance from one rung to the next.
         decay: Multiplier applied to step_pct after each rung (1.0 = constant).
         locked_pct: Profit fraction currently locked, or None before the
@@ -57,19 +57,22 @@ class TrailingState:
 def initialize_trailing_state(config: dict[str, Any]) -> TrailingState:
     """Create a fresh ladder from a pair's settings.
 
-    Uses ``tp_pct`` as the first rung, ``trail_tp_step`` as the rung spacing
-    and ``trail_tp_decay`` (default 1.0) as the step multiplier.
+    Uses ``trail_tp_start`` as the first rung, ``trail_tp_step`` as the rung
+    spacing and ``trail_tp_decay`` (default 1.0) as the step multiplier.
+    ``tp_pct`` is the FIXED take-profit for when the ladder is off; it is
+    only used as the first rung if ``trail_tp_start`` is missing (older
+    configs).
 
     Raises:
-        ValueError: if tp_pct or trail_tp_step is not positive, or decay is
+        ValueError: if the first rung or trail_tp_step is not positive, or decay is
             not positive.
     """
-    first = float(config["tp_pct"])
+    first = float(config.get("trail_tp_start", config["tp_pct"]))
     step = float(config["trail_tp_step"])
     decay = float(config.get("trail_tp_decay", 1.0))
     if first <= 0 or step <= 0 or decay <= 0:
         raise ValueError(
-            f"Trailing ladder needs tp_pct > 0, trail_tp_step > 0, trail_tp_decay > 0 "
+            f"Trailing ladder needs trail_tp_start > 0, trail_tp_step > 0, trail_tp_decay > 0 "
             f"(got {first}, {step}, {decay})"
         )
     return TrailingState(next_target_pct=first, step_pct=step, decay=decay)
@@ -137,7 +140,7 @@ def fixed_exit(
 
     The stop-loss (``sl_pct``) always applies. The fixed take-profit
     (``tp_pct``) applies only when ``trail_tp_enabled`` is False; with
-    trailing on, ``tp_pct`` is the ladder's first rung instead of an exit.
+    trailing on, the ladder (starting at ``trail_tp_start``) replaces it.
 
     Prices exactly at a level count as hitting it.
     """

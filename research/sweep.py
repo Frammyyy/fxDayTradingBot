@@ -390,7 +390,9 @@ def ladder_vs_fixed_table(oos: pd.DataFrame) -> pd.DataFrame:
 def ladder_lines(sweep: PairSweep, out: dict[str, Any]) -> list[str]:
     """Facts about the ladder runs, including a warning if it never fired."""
     base = sweep.base
-    lines = [f"- Ladder settings used: first rung at tp_pct = {base['tp_pct']:.2%}, "
+    first_rung = base.get("trail_tp_start", base["tp_pct"])
+    lines = [f"- Fixed take-profit: tp_pct = {base['tp_pct']:.2%}. Ladder: first rung at "
+             f"trail_tp_start = {first_rung:.2%}, "
              f"step {base['trail_tp_step']:.2%}, decay {base['trail_tp_decay']} "
              "(from settings.py). Every parameter set ran with the fixed take-profit "
              f"and with the ladder; the search ranked by: {sweep.cfg.rank_by}."]
@@ -399,9 +401,9 @@ def ladder_lines(sweep: PairSweep, out: dict[str, Any]) -> list[str]:
     oos_ladder = int(out["oos"]["ladder_ladder_n"].sum()) if len(out["oos"]) else 0
     if in_sample_ladder == 0 and oos_ladder == 0:
         lines.append(f"- **The ladder never triggered in any run.** No trade reached the first "
-                     f"rung (+{base['tp_pct']:.2%}) before another exit closed it, so the ladder "
+                     f"rung (+{first_rung:.2%}) before another exit closed it, so the ladder "
                      "results only differ from fixed by the missing take-profit. To test the "
-                     "ladder, lower `tp_pct` in settings.py.")
+                     "ladder, lower `trail_tp_start` in settings.py.")
     for name in ("stop_loss", "take_profit"):
         fixed_total = int(out["oos"][f"fixed_{name}_n"].sum()) if len(out["oos"]) else 0
         if fixed_total == 0:

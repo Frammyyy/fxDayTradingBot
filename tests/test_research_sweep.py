@@ -273,7 +273,7 @@ def test_summary_states_the_cost_assumptions(tmp_path):
 @pytest.fixture
 def reachable_ladder(monkeypatch):
     """A first rung low enough that this random walk reaches it."""
-    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.002)
+    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "trail_tp_start", 0.002)
     monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "trail_tp_step", 0.001)
 
 
@@ -336,7 +336,7 @@ def test_your_settings_are_judged_in_the_winners_variant(reachable_ladder):
 
 
 def test_report_warns_when_the_ladder_never_triggers(monkeypatch, tmp_path):
-    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "tp_pct", 0.5)  # 50%: never reached
+    monkeypatch.setitem(PAIR_CONFIG[SYMBOL], "trail_tp_start", 0.5)  # 50%: never reached
     sw = PairSweep(SYMBOL, walk(), small_cfg())
     text_ = sweep.write_report(SYMBOL, sw, sw.run(), tmp_path).read_text(encoding="utf-8")
     assert "The ladder never triggered in any run" in text_

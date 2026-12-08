@@ -152,3 +152,24 @@ def test_disabled_pair_ladder_keeps_working(no_signals):
 def test_missing_enabled_key_counts_as_enabled(monkeypatch):
     monkeypatch.setattr(strat, "generate_entry_signal", lambda df, i, s, config=None: "BUY")
     assert on_bar(candles([1.0]), 0, SYMBOL, BASE_CFG, None).action == "BUY"
+
+
+def test_engine_ladder_starts_at_trail_tp_start(no_signals):
+    # Fixed TP at 2%, ladder first rung at 0.2%: with the ladder on, a +0.25%
+    # close locks 0.2%, and a fall back to +0.2% exits via the ladder.
+    cfg = {**BASE_CFG, "tp_pct": 0.02, "trail_tp_start": 0.002, "trail_tp_step": 0.001,
+           "trail_tp_enabled": True}
+    pos = new_position("long", 1.0, cfg)
+    df = candles([1.0025, 1.002])
+    assert on_bar(df, 0, SYMBOL, cfg, pos).action == "HOLD"
+    decision = on_bar(df, 1, SYMBOL, cfg, pos)
+    assert decision.action == "EXIT" and "Trailing TP" in decision.reason
+
+
+def test_engine_same_prices_with_ladder_off_hold_until_fixed_tp(no_signals):
+    cfg = {**BASE_CFG, "tp_pct": 0.02, "trail_tp_start": 0.002, "trail_tp_enabled": False}
+    pos = new_position("long", 1.0, cfg)
+    df = candles([1.0025, 1.002, 1.02])
+    assert on_bar(df, 0, SYMBOL, cfg, pos).action == "HOLD"
+    assert on_bar(df, 1, SYMBOL, cfg, pos).action == "HOLD"
+    assert on_bar(df, 2, SYMBOL, cfg, pos) == Decision("EXIT", "Take Profit")
