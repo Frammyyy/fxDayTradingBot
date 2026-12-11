@@ -1,7 +1,12 @@
 # Development workflow
 
-How this repo is developed: for the maintainer, collaborators and AI assistants.
+How this repo is developed, why it is built the way it is, and a check that I can still explain it.
 For what the bot does and how to run it, see [README.md](README.md).
+
+- **Process:** the rules, from [ground rules](#ground-rules) to [working with AI](#working-with-ai-assistance).
+- **[Decision log](#decision-log):** every significant decision, why it was made and what it replaced.
+- **[Can I explain it?](#can-i-explain-it):** questions I answer in my own words, to keep the project
+  within my grasp.
 
 ## Ground rules
 
@@ -48,6 +53,8 @@ Nobody pushes to `main`. Every change is a branch and a pull request.
   how it was tested (including deliberate breaks), and the commands to run after merging.
 - **Plan first** when a change touches more than one file or changes trading logic: write the plan
   and edge cases, and agree on it before writing code.
+- **Every PR adds a row to the [decision log](#decision-log)** below, so this file never falls behind
+  the code.
 
 ### Reviewing a PR
 
@@ -165,3 +172,112 @@ Most code is drafted by an AI assistant (Claude) and reviewed, tested and merged
 - AI-authored commits carry a `Co-Authored-By` line, and PRs say they were generated with Claude Code.
 - Mistakes the assistant made and caught are noted in the PR description, so reviewers know what
   was checked and why.
+
+## Decision log
+
+One row per release: what changed, why, what it replaced, and the idea behind it.
+
+| Version | Decision | Why | Alternative rejected | Concept |
+|---|---|---|---|---|
+| initial | Credentials only in `.env`, read by `config.py`; stop at startup if one is missing; only the `practice` environment accepted | A token had leaked in the old repo's history | Secrets in `configs.py` | Fail fast; dependency injection (the loader takes its environment as a parameter, so tests never see real secrets) |
+| v0.0.1 | The backtest reads `settings.py`; OANDA names (`EUR_USD`) everywhere, converted to yfinance names only at download; one trading-hours function | The backtest crashed on `EURUSD=X`, used different RSI values and different hours than live | Separate configs kept in sync by hand | Single source of truth; converting at the edge (adapter) |
+| v0.0.2 | The ladder does nothing until the first rung; a locked stop applies from the next candle; a gap locks the highest rung reached; fixed take-profit off when the ladder is on | The ladder started with its stop at the entry price, so any dip closed the trade before the stop-loss could act | Starting the lock at 0 | State machine; floating-point tolerance for prices exactly on a rung |
+| v0.0.3 | Tests run on GitHub for every PR; merging requires them to pass | Tests only helped when someone remembered to run them | Running tests manually | Continuous integration |
+| v0.1.0 | One function, `on_bar()`, makes every decision; `live.py` and `backtest.py` only fetch data and act; the broker is passed in | Backtest and live implemented exits separately and had drifted apart | Two copies of the logic | Ports and adapters; dependency injection; parity test |
+| v0.1.1 | Candles saved in `data/` and merged on `--refresh` | Fair comparisons need identical data; yfinance's 60-day window moves every day | Downloading on every run | Caching; merging without losing history |
+| v0.1.2 | The backtest walks each pair's candles once | It re-filtered every row for every candle: 11.9 s on 17k candles, now 0.67 s with identical trades | Re-filtering per candle | O(n²) to O(n); regression test against a frozen copy |
+| v0.1.3 | Per-pair `enabled` switch: off means no new trades, but an open position is still managed until it exits; every pair gets its own settings dict | Switching a pair off must never abandon an open position | Ignoring the pair (position left unmanaged) or closing it at once | Fail-safe state changes; avoiding shared mutable state (aliasing) |
+| v0.2.0 | Parameter sweep: quarter search on the first 70%, then checks on the last 30%, against random entries and nearby settings | Find better settings without fooling ourselves | Trying everything and keeping the best in-sample result | Search heuristics; holdout data; baselines; overfitting |
+| v0.2.1 | Spread and slippage charged on entry and exit fills; decisions still use the candle close | A flat ~$1 per trade dominated every result | One flat charge on exit | Transaction-cost modeling; keeping decisions separate from accounting (so parity holds) |
+| v0.3.0 | Every parameter set runs with the fixed take-profit and with the ladder; exit types counted for both | To collect data on the ladder instead of searching the on/off switch | Treating the switch as a search parameter | Controlled comparison: same inputs, one variable changed |
+| v0.3.1 | `trail_tp_start` (ladder's first rung) separate from `tp_pct` (fixed take-profit) | At 2%, no 5-minute trade ever reached the first rung | One setting doing two jobs | One meaning per configuration key |
+| v0.3.2 | Positions read from OANDA's `long` and `short` sides; a broker error never means "no position"; a failing pair is skipped for that loop | The old bot read a field that doesn't exist and silently treated every position as flat | `except Exception: return 0, 0` | Fail-safe error handling; never swallow exceptions; verify against the API docs |
+| docs | README for users, this file for development | Keep the project explainable without the conversation that built it | One README for everyone | Documentation for distinct audiences |
+
+## Can I explain it?
+
+Answer each in my own words, without looking at the code first. If I can't, that part is drifting
+out of my grasp: re-read the PR, ask, then answer. Rewrite answers when the code changes.
+
+### Architecture
+
+1. What does `on_bar()` decide, and what are `live.py` and `backtest.py` still responsible for? Why
+   split it this way?
+
+   _My answer:_
+
+2. What is dependency injection? Name three places this project uses it, and what each makes
+   possible.
+
+   _My answer:_
+
+3. What does the parity test prove, and what change would make it fail?
+
+   _My answer:_
+
+### Trading logic
+
+4. Walk through one long trade from entry to exit. Which rules can close it, and in what order are
+   they checked?
+
+   _My answer:_
+
+5. How does the take-profit ladder work? Why does a stop locked on one candle only apply from the
+   next one?
+
+   _My answer:_
+
+6. A pair has `enabled: False` but an open position. What does the bot do, and why?
+
+   _My answer:_
+
+### Data and performance
+
+7. Why was the old backtest O(n²), and how did v0.1.2 make it O(n)? How do we know the trades
+   didn't change?
+
+   _My answer:_
+
+8. Why does the backtest read candles from a saved file instead of downloading them each run?
+
+   _My answer:_
+
+### Research
+
+9. What are in-sample and out-of-sample data, and why does the sweep keep them apart?
+
+   _My answer:_
+
+10. Why compare against random entries with the same exits? What would it mean if random entries
+    scored as well as the winner?
+
+    _My answer:_
+
+11. The run-4 candidate won 11 of 11 trades at about +$2 each, with a stop-loss of about −$12. Why
+    is that not proof of an edge?
+
+    _My answer:_
+
+12. Why do simulated costs matter so much for 5-minute trades?
+
+    _My answer:_
+
+### Reliability and security
+
+13. What did the original `get_position` do when something went wrong, and why was that dangerous?
+
+    _My answer:_
+
+14. Where do secrets live? What would I do first if a token leaked?
+
+    _My answer:_
+
+### Process
+
+15. Why pull before tagging? What went wrong when I didn't?
+
+    _My answer:_
+
+16. Why does every PR break the code on purpose before trusting the tests?
+
+    _My answer:_
