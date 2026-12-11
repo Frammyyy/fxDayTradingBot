@@ -1,69 +1,27 @@
-# Modular Multi-Broker Trading Bot
+# fxDayTradingBot
 
 [![tests](https://github.com/Frammyyy/fxDayTradingBot/actions/workflows/tests.yml/badge.svg)](https://github.com/Frammyyy/fxDayTradingBot/actions/workflows/tests.yml)
 
-A fully modular, Python-based trading bot designed for both live trading and backtesting across multiple brokers such as **OANDA**, **Interactive Brokers (IBKR)**, and **Alpaca**.
-Built with a focus on **scalability**, **custom strategy integration**, and **dynamic risk management**.
+A Python bot that trades forex on an **OANDA practice (paper) account**, with a backtester and a
+research tool that share the exact same trading logic.
 
----
+> **Status:** educational project, paper trading only. No strategy here has shown a reliable edge
+> after costs; research results so far are hypotheses, not evidence. This is not financial advice,
+> and most retail trading strategies do not beat the market after costs.
 
-## Setup
+## What it does
 
-```bash
-python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env    # then fill in your OANDA practice token and account ID
-pytest                  # run the tests
-python backtest.py      # backtest on cached candles (downloads them on the first run)
-python backtest.py --refresh   # download new candles and merge them into the cache
-python live.py          # run the bot (OANDA practice account only)
-```
-
-Backtest costs: every simulated fill is worse than the candle close by half the spread plus
-slippage (`spread_pips`, `slippage_pips` per pair in `settings.py`), on entry and on exit. The
-defaults (1.5 + 0.5 pips) are placeholders until measured from real OANDA fills. Stops and the
-ladder use the candle close, exactly as live does.
-
-Backtest candles are cached in `data/` (git-ignored). Every run uses the same candles until you
-pass `--refresh`, which merges new candles in. yfinance only serves ~60 days of 5-minute data,
-so refreshing every few weeks builds up a longer history over time.
-
-Credentials are read from `.env`, which is git-ignored. `config.py` refuses to start
-if a variable is missing, and only accepts the `practice` environment.
-
----
-
-##  Features
-
-### Core System
-
-* One shared config (`settings.py`) and one decision engine (`STRATS/engine.py`) used by both
-  live and backtest. `live.py` and `backtest.py` only fetch data and carry out decisions.
-* A parity test feeds identical candles through both and fails if their trades ever differ.
-* Fixed stop-loss on every trade; per-pair choice of fixed take-profit or a trailing take-profit ladder.
-
-### 📈 Strategy Engine
-
-* Pluggable strategies under `/strats/`:
-
-  * EMA Crossover Strategy
-  * RSI Strategy
-  * MACD Strategy
-  * Combined Hybrid Strategy
-* Supports future additions like ADX, Bollinger Bands, and Volume Weighted MA.
-
-###  Risk Management
-
-* Trailing take-profit ladder (`trail_tp_enabled` per pair): reaching `trail_tp_start` locks it as
-  the new stop instead of exiting, and each further `trail_tp_step` of profit moves the stop up again.
-  With the ladder off, the fixed take-profit is `tp_pct`.
-  The stop never moves down. Checked on 5-minute closes (broker-side stops are planned).
-* Trade logging and backtest analytics.
-* Per-pair settings in `settings.py`, all starting from one `DEFAULT_STRATEGY`. Each pair has an
-  `enabled` switch: off means no new trades, while an already-open position is still managed until
-  it exits. Candles are cached for every listed pair; only enabled pairs are traded and backtested.
-
-###  How a bar is processed
+- **Trades EUR/USD on 5-minute candles** through the OANDA v20 API (GBP/USD and USD/CAD are
+  configured but switched off).
+- **Strategy:** enters long when RSI is below a threshold in an uptrend (fast EMA above slow EMA),
+  and short when RSI is above a threshold in a downtrend. Exits when RSI reverses against the
+  position, or at the stop-loss or take-profit.
+- **Risk controls:** a stop-loss on every trade, and per pair either a fixed take-profit or a
+  trailing take-profit ladder that locks in profit step by step.
+- **Backtest = live:** the backtester runs the same decision engine as the live bot, with simulated
+  spread and slippage on every fill. A test checks that both make identical trades on identical data.
+- **Research tool:** a parameter sweep that searches strategy settings, then checks the best result
+  on data the search never saw, against random entries and against nearby settings.
 
 ```
 settings.py ──► STRATS/engine.py: on_bar(candles, position) ──► BUY / SELL / EXIT / HOLD
@@ -72,98 +30,127 @@ settings.py ──► STRATS/engine.py: on_bar(candles, position) ──► BUY 
                      │                                               └─► backtest.py: simulated fills
 ```
 
-###  Code Structure
+## Requirements
 
-```
-trading-bot/
-├── live.py                # Live driver: OANDA data + orders (broker injected, testable)
-├── backtest.py            # Backtest driver: historical data + simulated fills
-├── STRATS/                # Strategy folder
-│   ├── ema_strat.py
-│   ├── macd_strat.py
-│   ├── rsi_strat.py
-│   ├── strat.py           # Entry/exit signals (RSI + EMA trend)
-│   ├── dynamic_tp_sl.py   # Stop-loss, fixed take-profit, trailing ladder
-│   ├── engine.py          # on_bar(): every trading decision, for live and backtest
-├── config.py              # Loads credentials from .env (never commit secrets)
-├── settings.py            # Trading hours and per-pair strategy settings
-├── market_data.py         # Candle cache for backtests (data/, merged on --refresh)
-├── symbols.py             # Pair-name helpers (OANDA names everywhere; yfinance at the edge)
-├── trading_hours.py       # Shared trading-window rule for live and backtest
-├── .env.example           # Template for your local .env
-├── requirements.txt
-├── research/              # Parameter sweep: sweep_space.py (ranges, scoring), search, metrics
-├── tests/                 # pytest suite
-└── README.md              # Project documentation
+- Python 3.12 or newer
+- A free [OANDA practice account](https://www.oanda.com) and an API token from it
+
+## Setup
+
+```powershell
+git clone https://github.com/Frammyyy/fxDayTradingBot.git
+cd fxDayTradingBot
+python -m venv .venv
+.venv\Scripts\Activate.ps1            # macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements.txt
+copy .env.example .env                # macOS/Linux: cp .env.example .env
 ```
 
----
+Open `.env` and fill in your practice token and account ID. The file is never committed.
+The bot refuses to start if a value is missing, and only accepts the `practice` environment.
 
-## Parameter sweep (research)
+## Configuration
 
-```bash
-python -m research.sweep                 # every enabled pair, on cached candles
-python -m research.sweep --pair GBP_USD  # one pair (works even if disabled)
+Strategy settings live in `settings.py`. Every pair starts from `DEFAULT_STRATEGY`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | EUR_USD on, others off | Off = no new trades; an open position is still managed until it exits |
+| `rsi_period`, `rsi_down`, `rsi_up` | 14, 45, 55 | RSI length; long below `rsi_down`, short above `rsi_up` |
+| `ema_short`, `ema_long` | 12, 26 | Trend filter |
+| `position_size` | 1000 | Units per trade |
+| `sl_pct` | 0.01 | Stop-loss, 1% from entry |
+| `tp_pct` | 0.02 | Fixed take-profit, 2%, used when the ladder is off |
+| `trail_tp_enabled` | False | Use the trailing take-profit ladder instead of the fixed take-profit |
+| `trail_tp_start`, `trail_tp_step` | 0.002, 0.001 | Ladder: first rung at +0.2%, then a rung every +0.1%; each rung reached becomes the new stop |
+| `spread_pips`, `slippage_pips` | 1.5, 0.5 | Backtest costs per fill (live trades pay the real ones) |
+
+Trading hours are set in `TIME` (US/Eastern, weekdays only; default all day).
+
+## Usage
+
+**Live (paper) trading**
+```powershell
+python live.py
+```
+Runs every 5 minutes until you press Ctrl+C. Check your OANDA practice account for open positions
+before starting: the bot takes over any open position it finds and manages it.
+
+**Backtest**
+```powershell
+python backtest.py             # uses saved candles (downloads them the first time)
+python backtest.py --refresh   # downloads new candles and adds them to the saved ones
+```
+Candles come from yfinance, which serves about 60 days of 5-minute data. Refreshing every few weeks
+builds a longer history in `data/`.
+
+**Parameter sweep**
+```powershell
+python -m research.sweep                 # every enabled pair
+python -m research.sweep --pair GBP_USD  # one pair, even if disabled
+```
+Ranges and scoring are in `research/sweep_space.py`. Every setting is tested with both the fixed
+take-profit and the ladder. A run takes a few minutes; read `summary.md` first.
+
+## Output files
+
+All are created locally and never committed.
+
+| File | Written by | Contents |
+|---|---|---|
+| `trade_log.csv` | `live.py` | One row per order: time (UTC), ENTRY/EXIT, pair, units, price, reason |
+| `backtest_results.xlsx` | `backtest.py` | Every simulated entry and exit, with profit and balance |
+| `data/<PAIR>_5m.csv` | `backtest.py` | Saved candles |
+| `sweep_results/<time>_<PAIR>/` | `research.sweep` | `summary.md`, every evaluation, every out-of-sample trade, random baseline |
+
+## Project structure
+
+```
+├── live.py              # Live driver: OANDA data and orders
+├── backtest.py          # Backtest driver: historical data, simulated fills
+├── settings.py          # Pairs, trading hours, strategy settings
+├── config.py            # Reads credentials from .env
+├── market_data.py       # Candle cache for backtests
+├── symbols.py, trading_hours.py
+├── STRATS/
+│   ├── engine.py        # on_bar(): every trading decision, for live and backtest
+│   ├── strat.py         # Entry and exit signals (RSI + EMA trend)
+│   ├── dynamic_tp_sl.py # Stop-loss, fixed take-profit, trailing ladder
+│   ├── rsi_strat.py, ema_strat.py
+│   └── macd_strat.py    # MACD indicator (available, not used by the strategy)
+├── research/            # Parameter sweep
+└── tests/               # pytest suite, run on every change
 ```
 
-Searches strategy settings and then tries to disprove the result:
+## Limitations
 
-1. **Split** the candles: search on the first 70%, check on the last 30% (never seen by the search).
-2. **Quarter search** from your current settings over the ranges in `research/sweep_space.py`:
-   split each range into 4 quarters, evaluate each, continue in the best one. Every evaluation is saved.
-3. **Score** = net profit − $0.10 per trade − 10% of winning trades. Results with fewer than 30
-   in-sample trades can't win.
-4. **Checks:** out-of-sample comparison against your current settings, a neighbor (plateau) check,
-   a random-entry baseline with the same exits, and a warning when the winner sits at a range edge.
-5. **Fixed take-profit vs ladder:** every parameter set runs twice, with the fixed take-profit and with
-   the trailing take-profit ladder (ladder values from `settings.py`). Both are recorded with their
-   exit types (signal / stop-loss / take-profit / ladder); `RANK_BY` in `sweep_space.py` picks which
-   one the search ranks by. `out_of_sample_trades.csv` lists every out-of-sample trade for both.
+- Stops are checked on 5-minute candle closes; there are no broker-side stop orders yet, so a
+  position is unprotected while the bot is not running.
+- Backtest costs are estimates until they are measured from real fills.
+- About 12 weeks of 5-minute history so far: too short to tell skill from luck.
 
-Output: `sweep_results/<time>_<PAIR>/` (git-ignored) with `summary.md` and CSVs of every run.
-On ~12 weeks of data, a winner is a hypothesis to test further, not a reason to change live settings.
+## Roadmap
 
----
+- Broker-side stop-loss orders
+- Logging real fill prices and spreads to calibrate backtest costs
+- Walk-forward testing across several periods
+- A desktop interface: [fxDayTradingBotView](https://github.com/Frammyyy/fxDayTradingBotView) (early, Rust)
+- More indicators (ADX, Bollinger Bands, VWAP)
 
-## Future Plans
+## Tech stack
 
-* Add advanced signal systems (ADX, BBANDS, VWAP, Ichimoku)
-* Integrate real-time Discord alerts
-* Implement a local web dashboard for trade visualization
-* Add matplotlib analytics and performance graphs
+Python · OANDA v20 REST API (`oandapyV20`) · pandas · NumPy · `ta` · yfinance · pytest · GitHub Actions
 
----
+## Contributing
 
-##  Tech Stack
-
-* **Python 3.10+**
-* **OANDA v20 REST API**
-* **Pandas / NumPy**
-* **Matplotlib (planned)**
-* **Discord Webhooks**
-
----
-
-## Example Strategy Logic
-
-```python
-if ema_fast > ema_slow and rsi < 70:
-    place_buy_order()
-elif ema_fast < ema_slow and rsi > 30:
-    place_sell_order()
-```
-
----
+See [WORKFLOW.md](WORKFLOW.md) for how this repo is developed: branches, reviews, tests, releases
+and the research process.
 
 ## License
 
-This project is for **personal and educational use**.
-Future monetization includes a **subscription-based trading bot** and **Discord signal bot**.
+For personal and educational use.
 
----
-
-## 📬 Contact
+## Contact
 
 **Developer:** Nasif Hyder
-**Portfolio:** [coming soon]
-**Discord:** (private development server for subscribers)[coming soon]
+**Portfolio:** coming soon
