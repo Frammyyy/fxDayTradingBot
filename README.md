@@ -137,6 +137,8 @@ All are created locally and never committed.
 - A desktop interface: [fxDayTradingBotView](https://github.com/Frammyyy/fxDayTradingBotView) (early, Rust)
 - More indicators (ADX, Bollinger Bands, VWAP)
 
+The detailed plan is in [TODO.md](TODO.md).
+
 ## Tech stack
 
 Python · OANDA v20 REST API (`oandapyV20`) · pandas · NumPy · `ta` · yfinance · pytest · GitHub Actions

@@ -7,6 +7,7 @@ For what the bot does and how to run it, see [README.md](README.md).
 - **[Decision log](#decision-log):** every significant decision, why it was made and what it replaced.
 - **[Can I explain it?](#can-i-explain-it):** questions I answer in my own words, to keep the project
   within my grasp.
+- **Future plans** live in [TODO.md](TODO.md). New plans go there before work starts.
 
 ## Ground rules
 
